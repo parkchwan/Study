@@ -16,6 +16,20 @@ Google Drive의 **특정 폴더**를 지정하면, 그 폴더(하위 폴더 포�
 > 로컬 모드에서는 PDF·이미지·Office 파일을 처리합니다. Google 문서/슬라이드 원본(.gdoc/.gslides)은
 > 동기화 폴더에 바로가기로만 존재하므로, 필요하면 PDF로 저장해 두거나 아래 "Drive API 모드"를 쓰세요.
 
+## ☁ 드라이브 방식: NAS 없이 태블릿에서 보기 (권장)
+태블릿 앱이 **구글 로그인(드라이브 읽기 전용)**으로 내 드라이브에서 직접 데이터를 읽습니다. NAS·Tailscale이 필요 없습니다.
+- 앱 화면(교재 내용 없음)은 무료 호스팅(Netlify 등)에 두고, 데이터는 내 드라이브의 `_drive_index_site` 에 둡니다
+- PC `.env`: `EXPORT_DIR=G:\내 드라이브\_drive_index_site` → 색인·내보내기 결과가 G: 에 저장되고 구글 드라이브 프로그램이 올림
+  - 원본 PDF는 복사하지 않음: 앱이 드라이브의 원본에서 **필요한 쪽만** 받아 보여 줌
+  - 학습앱용 내보내기(책별 JSONL·그림 조각)는 `DEFAULT_FOLDER\_drive_index_export` 에 바로 씀
+- 매일 밤 답안 골격 생성: PC가 맡음 → `register_nightly.bat` 을 한 번 실행 (매일 01:00, 절전 중이면 깨워서)
+  - 지금 바로 돌려 보기: `nightly.bat` 더블클릭. 결과·로그는 드라이브 `gemini/_nas_status/`
+- 앱 만들기: `python -m app.driveapp drive-app` → `drive-app` 폴더를 https://app.netlify.com/drop 에 끌어다 놓기
+- 구글 클라우드 설정(처음 한 번): 프로젝트 → Google Drive API 사용 → OAuth 동의 화면(외부, 테스트 사용자에 내 계정)
+  → OAuth 클라이언트 ID(웹 애플리케이션, 승인된 자바스크립트 원본 = 호스팅 주소) → 앱 첫 화면에 클라이언트 ID 입력
+- 로그인 열쇠는 1시간짜리: 끝나 가면 화면을 누르는 순간 자동으로 새로 받음 (창이 잠깐 깜빡일 수 있음)
+- 한 번 본 그림·데이터는 기기에 저장 → 다음부터 바로 뜨고, 인터넷이 끊겨도 받아 둔 것은 보임
+
 ## 📱 NAS로 휴대폰에서 24시간 보기 (Synology DS216play 등 Docker 안 되는 NAS)
 DS216play는 32비트 ARM·1GB RAM이라 앱을 NAS에서 직접 돌릴 수 없습니다. 대신 **색인은 PC, 보기는 NAS**로 나눕니다.
 NAS에는 검색 기능이 들어 있는 정적 웹페이지(`index.html` + `data.json` + 이미지)만 올라가고, 검색은 휴대폰 브라우저가 직접 처리합니다.

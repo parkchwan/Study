@@ -37,9 +37,14 @@ let page = Math.max(1, parseInt(P.get("page") || "1", 10)), doc = null, busy = f
 const $ = id => document.getElementById(id), cv = $("cv"), ctx = cv.getContext("2d");
 $("title").textContent = name; document.title = name ? `${name} · 원본` : "원본 보기";
 pdfjsLib.GlobalWorkerOptions.workerSrc = "pdfjs/pdf.worker.min.js";
-pdfjsLib.getDocument({ url: src, disableAutoFetch: true, disableStream: true, rangeChunkSize: 262144 }).promise
-  .then(d => { doc = d; $("total").textContent = `/ ${d.numPages}`; show(page); })
-  .catch(e => { $("msg").textContent = "원본을 열 수 없어요: " + e.message; });
+function start() {
+  pdfjsLib.getDocument({ url: src, disableAutoFetch: true, disableStream: true, rangeChunkSize: 262144 }).promise
+    .then(d => { doc = d; window.DATA_OK = true; $("total").textContent = `/ ${d.numPages}`; show(page); })
+    .catch(e => { $("msg").textContent = "원본을 열 수 없어요: " + e.message; });
+}
+// 드라이브 방식(drive.js 가 있을 때): 구글 연결을 확인한 뒤 열고, 연결이 새로 되면 다시 엶
+if (typeof DRIVE !== "undefined") DRIVE.boot(() => location.reload()).then(ok => { if (ok) start(); });
+else start();
 
 async function show(n) {
   if (!doc) return;

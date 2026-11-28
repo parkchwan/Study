@@ -15,7 +15,6 @@ from __future__ import print_function
 
 import argparse
 import base64
-import fcntl
 import html
 import json
 import os
@@ -32,7 +31,9 @@ from dindex import Index, norm  # noqa: E402
 from urllib.parse import urlencode  # noqa: E402
 
 DATA = os.environ.get("DRIVE_INDEX_DIR", "/volume1/web/drive-index")
-API_DIR = os.path.join(DATA, "api")
+API_DIR = os.environ.get("SKEL_API_DIR") or os.path.join(DATA, "api")     # PC(드라이브 방식)는 data/api
+# '오늘의 기출' 목록을 둘 보기 사이트 폴더 (드라이브 방식은 G:\내 드라이브\_drive_index_site)
+QUESTIONS_OUT = os.environ.get("SKEL_QUESTIONS_OUT") or os.path.join(DATA, "questions.json")
 WORK = os.environ.get("SKEL_WORK", os.path.join(HERE, "work"))
 RCLONE = os.environ.get("RCLONE", os.path.join(HERE, "rclone"))
 REMOTE = os.environ.get("SKEL_REMOTE", "gdrive:건축시공기술사/_답안골격_교재그림/gemini")
@@ -69,6 +70,38 @@ USER_OK, USER_DEL = set(), []
 N_REF, N_IMG = 8, 4
 DEFAULT_PER_RUN = 40      # 한 번 실행에 만드는 최대 문제 수 (SKEL_MAX 로 바꿈, 0이면 이 값). 유료 키 비용 안전장치
 FLUSH_EVERY = 5           # 5문제마다(또는 한 회차가 끝날 때마다) 드라이브에 올림
+
+
+def try_lock(f):
+    """같은 작업이 두 번 겹쳐 돌지 않게 (NAS: fcntl, 윈도우 PC: msvcrt)."""
+    try:
+        import fcntl
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except ImportError:
+        import msvcrt
+        try:
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            return True
+        except OSError:
+            return False
+    except OSError:
+        return False
+
+
+def prev_ids(prev):
+    """드라이브 out/ 에 이 골격 생성기가 이미 만들어 올린 문제 id (NAS에서 만든 것 포함 → PC로 옮겨도 다시 안 만듦).
+
+    출처 확인(src_check)이 붙은 것만 침 — 그 전의 다른 방식으로 만든 예전 골격은 새로 만듦."""
+    ids = set()
+    for n in (os.listdir(prev) if os.path.isdir(prev) else []):
+        if n.startswith("골격_") and n.endswith("회.json"):
+            try:
+                its = json.loads(read(os.path.join(prev, n), "{}"), strict=False).get("items") or {}
+                ids.update(k for k, v in its.items() if isinstance(v, dict) and "src_check" in v)
+            except (ValueError, AttributeError):
+                pass
+    return ids
 
 
 def log(*a):
@@ -550,7 +583,7 @@ def write_questions(items):
             return
         newest = max(x["r"] for x in qs)
         qs = [x for x in qs if x["r"] > newest - RECENT_ROUNDS]
-        write_atomic(os.path.join(DATA, "questions.json"), json.dumps(qs, ensure_ascii=False, separators=(",", ":")))
+        write_atomic(QUESTIONS_OUT, json.dumps(qs, ensure_ascii=False, separators=(",", ":")))
     except (OSError, ValueError, KeyError, TypeError) as e:
         log("기출 목록 저장 실패: %s" % e)
 
@@ -567,9 +600,7 @@ def main():
         os.makedirs(os.path.join(WORK, d), exist_ok=True)
     inp, prev, out, raw2 = (os.path.join(WORK, d) for d in ("in", "prev", "out", "raw2"))
     lockf = open(os.path.join(WORK, ".lock"), "w")
-    try:
-        fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    if not try_lock(lockf):
         log("이미 실행 중 → 종료")
         return 0
 
@@ -605,8 +636,10 @@ def main():
         log("교재 색인이 없습니다: %s/pages.jsonl (PC에서 'NAS로 내보내기')" % API_DIR)
         return 1
 
-    todo = [it for it in items if (not args.only or it["id"] == args.only)
-            and (args.redo or not os.path.exists(os.path.join(raw2, it["id"] + ".json")))]
+    # 이미 만든 문제: 이 기기의 raw2 또는 드라이브 out/ 에 있는 것 (NAS → PC로 옮겨도 처음부터 다시 만들지 않음)
+    have = prev_ids(prev)
+    done = lambda it: it["id"] in have or os.path.exists(os.path.join(raw2, it["id"] + ".json"))
+    todo = [it for it in items if (not args.only or it["id"] == args.only) and (args.redo or not done(it))]
     if prio:                             # 학습앱이 중요 토픽 순으로 정해 준 순서 (목록에 없는 문제는 원래 순서로 뒤에)
         todo.sort(key=lambda it: prio.get(it["id"], len(prio)))
         log("우선순위 파일 적용 (%d문제)" % len(prio))
@@ -630,7 +663,8 @@ def main():
                 st["uploaded"] = sorted(set(st["uploaded"]) | set(changed))
         except Exception as e:                  # 업로드가 실패해도 생성은 계속
             log("  드라이브 올리기 실패(다음에 다시): %s" % str(e)[:300])
-        st["left"] = sum(1 for it in items if not os.path.exists(os.path.join(raw2, it["id"] + ".json")))
+        have.update(fresh)
+        st["left"] = sum(1 for it in items if not done(it))
         st["at"] = time.strftime("%Y-%m-%d %H:%M")
         st["running"] = not final
         write_atomic(os.path.join(WORK, "last_run.json"), json.dumps(st, ensure_ascii=False, indent=1))

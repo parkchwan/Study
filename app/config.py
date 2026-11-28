@@ -17,6 +17,20 @@ def _int(name: str, default: int) -> int:
         return default
 
 
+DRIVE_ROOTS = ("내 드라이브", "My Drive")
+
+
+def drive_rel(path) -> str | None:
+    """'G:\\내 드라이브\\a\\b.pdf' → 'a/b.pdf' (구글 드라이브 '내 드라이브' 기준 경로). 드라이브 밖이면 None."""
+    if not path:
+        return None
+    parts = [x for x in str(path).replace("\\", "/").split("/") if x]
+    for i, x in enumerate(parts):
+        if x in DRIVE_ROOTS:
+            return "/".join(parts[i + 1:])
+    return None
+
+
 @dataclass
 class Settings:
     data_dir: Path = field(default_factory=lambda: Path(os.getenv("DATA_DIR", "data")))
@@ -28,6 +42,11 @@ class Settings:
     export_originals: bool = field(default_factory=lambda: os.getenv("EXPORT_ORIGINALS", "on").lower() in ("on", "1", "true", "yes"))
     # 학습 앱 연동용 내보내기 (EXPORT_DIR/api: 페이지 1200px·그림 조각 800px·JSONL). off면 안 함
     api_export: bool = field(default_factory=lambda: os.getenv("API_EXPORT", "on").lower() in ("on", "1", "true", "yes"))
+    # 보기 사이트를 어디서 여나: "nas"(NAS 웹 서버) | "drive"(태블릿이 구글 드라이브에서 직접 읽음) | ""(자동:
+    # EXPORT_DIR이 '내 드라이브'/'My Drive' 안이면 drive)
+    site_mode_env: str = field(default_factory=lambda: os.getenv("SITE_MODE", "").lower())
+    # 드라이브 방식: 학습앱용 내보내기(책별 JSONL·그림 조각)를 둘 곳. 비우면 기본 폴더 아래 _drive_index_export
+    learn_export_dir: str = field(default_factory=lambda: os.getenv("LEARN_EXPORT_DIR", ""))
     # 폴더 칸에 처음 채워 둘 기본 폴더 (화면에서 바꿀 수 있음)
     default_folder: str = field(default_factory=lambda: os.getenv("DEFAULT_FOLDER", r"G:\내 드라이브\건축시공기술사"))
 
@@ -68,6 +87,24 @@ class Settings:
         if self.questions_file:
             return Path(self.questions_file)
         return Path(self.default_folder) / "_답안골격_교재그림" / "gemini" / "gem_input.json"
+
+    @property
+    def site_mode(self) -> str:
+        if self.site_mode_env in ("nas", "drive"):
+            return self.site_mode_env
+        return "drive" if drive_rel(self.export_dir) is not None else "nas"
+
+    @property
+    def api_dir(self) -> Path:
+        """골격 생성·검색 API용 데이터(pages.jsonl·emb.bin·1200px 페이지). 드라이브 방식은 PC 안(data/api)."""
+        return self.data_dir / "api" if self.site_mode == "drive" else Path(self.export_dir) / "api"
+
+    @property
+    def learn_dir(self) -> Path:
+        """학습앱이 읽는 드라이브 '_drive_index_export' (NAS 방식은 api/export → NAS Cloud Sync가 올림)."""
+        if self.site_mode != "drive":
+            return self.api_dir / "export"
+        return Path(self.learn_export_dir) if self.learn_export_dir else Path(self.default_folder) / "_drive_index_export"
 
     @property
     def ai_image_px(self) -> int:

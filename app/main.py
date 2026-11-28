@@ -96,11 +96,11 @@ def start_index(req: IndexReq):
 @app.post("/api/export")
 def export():
     if not settings.export_dir:
-        raise HTTPException(400, ".env에 EXPORT_DIR(예: \\\\PCHSNAS\\web\\drive-index)를 설정하세요.")
+        raise HTTPException(400, ".env에 EXPORT_DIR(예: G:\\내 드라이브\\_drive_index_site)를 설정하세요.")
     try:
         res = export_site(db, Path(settings.export_dir), api_budget_s=30)
     except OSError as e:
-        raise HTTPException(500, f"내보내기 실패 (NAS 폴더 접근 확인): {e}")
+        raise HTTPException(500, f"내보내기 실패 (내보낼 폴더 접근 확인 — 구글 드라이브 프로그램/NAS): {e}")
     api = res.get("api") or {}
     if api.get("images_pending") and not (_api_thread and _api_thread.is_alive()) and not job.status().get("running"):
         _start_api_export()         # 남은 그림 조각은 뒤에서 계속 만듦 (처음엔 수천 쪽이라 오래 걸림)

@@ -1,0 +1,85 @@
+// test_drive_mode.py 가 실행: 드라이브 방식 앱을 크롬에서 열어 처음 연결 → 검색 → 보기 → 원본 PDF → 열쇠 만료까지 확인
+const { chromium } = require("playwright");
+const { APP, API, BIG } = process.env;
+const T = 20000;
+
+(async () => {
+  const b = await chromium.launch();
+  const ctx = await b.newContext();
+  const errs = [];
+  const p = await ctx.newPage();
+  p.on("pageerror", e => errs.push("page: " + e.message));
+  p.on("console", m => { if (process.env.DEBUG) errs.push("console: " + m.text()); });
+  await ctx.addInitScript(([api, app]) => {
+    if (!localStorage.getItem("drive_cfg"))
+      localStorage.setItem("drive_cfg", JSON.stringify({ cid: "test.apps.googleusercontent.com", api, gis: app + "mockgis.js" }));
+  }, [API, APP]);
+  const out = {};
+  const st = () => p.textContent("#status");
+  try {
+    await p.goto(APP);
+    await p.waitForFunction(() => document.getElementById("status").textContent.startsWith("⚠"), null, { timeout: T });
+    await p.waitForSelector("#dvBar #dvGo", { timeout: T });
+    out.before = await st();
+    out.banner = await p.textContent("#dvBar");
+
+    await p.click("#dvGo");                                          // 처음 연결
+    await p.waitForFunction(() => /시각자료 페이지 2/.test(document.getElementById("status").textContent)
+      && !/준비 중/.test(document.getElementById("status").textContent), null, { timeout: T });
+    out.after = await st();
+
+    await p.fill("#q", "베이크");
+    await p.press("#q", "Enter");
+    await p.waitForSelector(".card img", { timeout: T });
+    await p.waitForFunction(() => [...document.querySelectorAll(".card img")].some(i => i.complete && i.naturalWidth > 0), null, { timeout: T });
+    out.cards = await p.locator(".card").count();
+    out.thumbsOk = await p.evaluate(() => [...document.querySelectorAll(".card img")].filter(i => i.naturalWidth > 0).length);
+
+    await p.click(".card");                                          // 페이지 크게 보기
+    await p.waitForFunction(() => { const i = document.getElementById("vimg"); return /img\/pages\//.test(i.src) && i.complete && i.naturalWidth > 0; }, null, { timeout: T });
+    out.pageOk = true;
+
+    out.range = await p.evaluate(async big => {                       // 원본 일부만 받기
+      const r = await fetch(big, { headers: { Range: "bytes=0-99" } });
+      const buf = await r.arrayBuffer();
+      return { status: r.status, len: buf.byteLength, cr: r.headers.get("content-range") || "" };
+    }, BIG);
+
+    const q = await ctx.newPage();                                   // 큰 원본 PDF 3쪽
+    q.on("pageerror", e => errs.push("pdf: " + e.message));
+    await q.goto(APP + "pdf.html?" + new URLSearchParams({ src: BIG, page: "3", name: "큰 파일" }));
+    await q.waitForFunction(() => document.getElementById("total").textContent === "/ 3", null, { timeout: T });
+    await q.waitForFunction(() => document.getElementById("num").value === "3" && document.getElementById("cv").width > 0, null, { timeout: T });
+    out.pdfPages = 3;
+    out.pdfDrawn = true;
+
+    const href = await p.getAttribute("#vorig", "href");             // 색인된 교재의 '원본 열기'
+    const o = await ctx.newPage();
+    await o.goto(new URL(href, APP).href);
+    await o.waitForFunction(() => document.getElementById("total").textContent === "/ 2", null, { timeout: T });
+    out.origOk = true;
+
+    // 열쇠가 끊긴 상태(드라이브가 거절) → 받아 둔 데이터로 열리고, 화면을 누르면 새 열쇠
+    await p.evaluate(async () => {
+      await new Promise(ok => {
+        const r = indexedDB.open("drive-index", 1);
+        r.onsuccess = () => { const tx = r.result.transaction("kv", "readwrite"); tx.objectStore("kv").put({ t: "BAD", exp: Date.now() + 3600e3 }, "token"); tx.oncomplete = ok; };
+      });
+      navigator.serviceWorker.controller.postMessage({ type: "drive-token" });
+    });
+    if (process.env.DEBUG) await p.addInitScript(() => navigator.serviceWorker && navigator.serviceWorker.addEventListener("message", e => console.log("SWMSG " + JSON.stringify(e.data))));
+    await p.reload();
+    await p.waitForFunction(() => /시각자료 페이지 2/.test(document.getElementById("status").textContent), null, { timeout: T });
+    out.offline = await st();
+    await p.waitForSelector("#dvBar", { timeout: T });
+    await p.click("#q");
+    await p.waitForFunction(() => (window.__gis || 0) >= 1, null, { timeout: T });
+    out.renewed = await p.evaluate(() => window.__gis);
+  } catch (e) {
+    out.error = String(e && e.message || e);
+  }
+  out.errs = errs;
+  await b.close();
+  console.log(JSON.stringify(out));
+  process.exit(out.error ? 1 : 0);
+})();

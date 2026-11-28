@@ -1,0 +1,244 @@
+// 드라이브 방식 서비스 워커 (sw.js 가 importScripts 로 불러옴).
+// 보기 앱이 요청하는 data.json·그림·원본 PDF를 NAS 대신 구글 드라이브(Drive API, 읽기 전용)에서 받아 줌.
+// 화면 코드는 그대로 'img/pages/…webp' 같은 주소를 쓰고, 여기서 가로채 드라이브 파일로 바꿔 줌.
+//  - 데이터 폴더: 내 드라이브의 _drive_index_site (PC가 G: 에 내보내고 구글 드라이브 프로그램이 올림)
+//  - 원본 PDF: files/<내 드라이브 기준 경로> → 원본을 직접, 필요한 부분만(Range) 받음
+//  - 로그인 열쇠(1시간짜리)는 화면(drive.js)이 받아 IndexedDB 에 넣어 둠
+//  - 한 번 받은 그림·데이터는 기기에 저장 → 다음부터 바로, 인터넷이 끊겨도 보임
+const DRV_DEFAULT = "https://www.googleapis.com/drive/v3";
+const DCACHE = "drive-data-v1";
+const DATA_RE = /^(data\.json|questions\.json|text\.json|thesaurus\.json|embeddings\.bin|img\/(pages|thumbs)\/[^/]+\.webp|files\/.+)$/;
+const FOLDER = "application/vnd.google-apps.folder";
+const BIG_FILE = 1.5 * 1024 * 1024;
+
+// ── IndexedDB (화면과 같이 씀: token, cfg, ids) ──
+let _db = null;
+function idb() {
+  return _db || (_db = new Promise((ok, no) => {
+    const r = indexedDB.open("drive-index", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("kv");
+    r.onsuccess = () => ok(r.result);
+    r.onerror = () => { _db = null; no(r.error); };
+  }));
+}
+async function kvGet(k) {
+  const db = await idb();
+  return new Promise((ok, no) => { const q = db.transaction("kv").objectStore("kv").get(k); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); });
+}
+async function kvSet(k, v) {
+  const db = await idb();
+  return new Promise((ok, no) => { const tx = db.transaction("kv", "readwrite"); tx.objectStore("kv").put(v, k); tx.oncomplete = () => ok(); tx.onerror = () => no(tx.error); });
+}
+
+// ── 로그인 열쇠 ──
+let TOK = null, CFG = null;
+class NeedAuth extends Error {}
+async function cfg() { if (!CFG) CFG = (await kvGet("cfg")) || {}; return CFG; }
+async function token() {
+  if (TOK && TOK.exp > Date.now() + 20000) return TOK.t;
+  const v = await kvGet("token");
+  TOK = v && v.exp > Date.now() + 20000 ? v : null;
+  return TOK && TOK.t;
+}
+// 화면마다 한 번씩만 (새로고침 중이던 예전 화면에만 가고 새 화면엔 안 가는 일이 없게, 화면별로 셈)
+const authNotified = new Map();
+async function notifyAuth() {
+  const now = Date.now();
+  for (const c of await self.clients.matchAll({ includeUncontrolled: true })) {
+    if (now - (authNotified.get(c.id) || 0) < 3000) continue;
+    authNotified.set(c.id, now);
+    c.postMessage({ type: "drive-auth" });
+  }
+}
+async function gapi(path, init = {}) {
+  const t = await token();
+  if (!t) { notifyAuth(); throw new NeedAuth("구글 드라이브 연결 필요"); }
+  const h = new Headers(init.headers || {});
+  h.set("Authorization", "Bearer " + t);
+  const base = ((await cfg()).api || DRV_DEFAULT).replace(/\/$/, "");
+  const r = await fetch(base + path, { ...init, headers: h });
+  if (r.status === 401) { TOK = null; notifyAuth(); throw new NeedAuth("구글 드라이브 연결 필요"); }
+  return r;
+}
+
+// ── 경로 → 드라이브 파일 id (한 번 찾으면 저장) ──
+const qs = s => "'" + String(s).replace(/\\/g, "\\\\").replace(/'/g, "\\'") + "'";
+let IDS = null, idsTimer = 0;
+async function ids() {
+  if (!IDS) { let v = null; try { v = await kvGet("ids"); } catch (e) {} IDS = new Map(Object.entries(v || {})); }
+  return IDS;
+}
+function saveIds() {
+  if (idsTimer) return;
+  idsTimer = setTimeout(async () => { idsTimer = 0; try { await kvSet("ids", Object.fromEntries(IDS)); } catch (e) {} }, 3000);
+}
+async function findOne(q) {
+  const p = new URLSearchParams({ q, fields: "files(id,name,size,mimeType)", pageSize: "10", orderBy: "modifiedTime desc" });
+  const r = await gapi("/files?" + p);
+  if (!r.ok) throw new Error("드라이브 검색 실패 " + r.status);
+  return ((await r.json()).files || [])[0] || null;
+}
+async function siteRoot() {
+  const m = await ids();
+  const hit = m.get("site:");
+  if (hit) return hit.id;
+  const name = (await cfg()).folder || "_drive_index_site";
+  const f = await findOne(`name = ${qs(name)} and mimeType = '${FOLDER}' and trashed = false`);
+  if (!f) return null;
+  m.set("site:", { id: f.id });
+  saveIds();
+  return f.id;
+}
+// base: "site"(데이터 폴더 기준) | "root"(내 드라이브 기준). segs: 경로 조각들
+async function resolve(base, segs) {
+  const m = await ids(), key = base + ":" + segs.join("/");
+  const hit = m.get(key);
+  if (hit) return hit;
+  let parent = base === "site" ? await siteRoot() : "root";
+  if (!parent) return null;
+  for (let i = 0; i < segs.length; i++) {
+    const k = base + ":" + segs.slice(0, i + 1).join("/");
+    let f = m.get(k);
+    if (!f) {
+      const last = i === segs.length - 1;
+      const x = await findOne(`${qs(parent)} in parents and name = ${qs(segs[i])} and trashed = false`
+                              + (last ? ` and mimeType != '${FOLDER}'` : ` and mimeType = '${FOLDER}'`));
+      if (!x) return null;
+      f = { id: x.id, size: +x.size || 0 };
+      m.set(k, f);
+      saveIds();
+    }
+    parent = f.id;
+  }
+  return m.get(key);
+}
+function forget(base, segs) { if (IDS) { IDS.delete(base + ":" + segs.join("/")); saveIds(); } }
+
+// 그림 폴더 목록을 미리 한꺼번에 받아 둠 (그림마다 찾는 시간을 없앰). 두 번째부터는 새로 생긴 것만
+let warming = null;
+function warm() {
+  if (warming) return warming;
+  warming = (async () => {
+    for (const dir of ["img/thumbs", "img/pages"]) {
+      const segs = dir.split("/");
+      const f = await resolve("site", segs);
+      if (!f) continue;
+      const mark = "listed:" + dir, last = await kvGet(mark), started = new Date().toISOString();
+      let q = `${qs(f.id)} in parents and trashed = false`;
+      if (last && last.id === f.id) q += ` and createdTime > ${qs(new Date(Date.parse(last.at) - 6 * 3600e3).toISOString().slice(0, 19))}`;
+      const m = await ids();
+      let page = "";
+      do {
+        const p = new URLSearchParams({ q, fields: "nextPageToken,files(id,name,size)", pageSize: "1000" });
+        if (page) p.set("pageToken", page);
+        const r = await gapi("/files?" + p);
+        if (!r.ok) throw new Error("목록 " + r.status);
+        const j = await r.json();
+        for (const x of j.files || []) m.set(`site:${dir}/${x.name}`, { id: x.id, size: +x.size || 0 });
+        saveIds();
+        page = j.nextPageToken || "";
+      } while (page);
+      await kvSet(mark, { id: f.id, at: started });
+    }
+  })().catch(() => {}).finally(() => { setTimeout(() => { warming = null; }, 3 * 3600e3); });
+  return warming;
+}
+
+const TYPES = { json: "application/json", bin: "application/octet-stream", webp: "image/webp", pdf: "application/pdf",
+                png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", bmp: "image/bmp" };
+const ctype = name => TYPES[(name.split(".").pop() || "").toLowerCase()] || "application/octet-stream";
+
+async function download(base, segs, init) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const f = await resolve(base, segs);
+    if (!f) return new Response("드라이브에 아직 없어요", { status: 404 });
+    const r = await gapi(`/files/${f.id}?alt=media`, init);
+    if (r.status === 404 && attempt === 0) { forget(base, segs); continue; }     // 지우고 다시 올린 파일 → 다시 찾기
+    return r;
+  }
+}
+
+async function serveData(url, segs) {
+  const rel = segs.join("/");
+  const cache = await caches.open(DCACHE);
+  const plain = url.origin + url.pathname;
+  const key = plain + (url.searchParams.has("v") ? "?v=" + url.searchParams.get("v") : url.search);
+  const fresh = rel === "data.json" || rel === "questions.json";      // 늘 최신으로 (안 되면 받아 둔 것)
+  if (!fresh) { const hit = await cache.match(key); if (hit) return hit; }
+  try {
+    const r = await download("site", segs);
+    if (r.ok) {
+      const blob = await r.blob();
+      const resp = new Response(blob, { headers: { "Content-Type": ctype(rel), "Content-Length": String(blob.size) } });
+      await cache.delete(plain, { ignoreSearch: true });              // 예전 버전 정리
+      await cache.put(key, resp.clone());
+      if (rel === "data.json") warm();
+      return resp;
+    }
+    const old = await cache.match(key, { ignoreSearch: true });
+    return old || r;
+  } catch (e) {
+    const old = await cache.match(key, { ignoreSearch: true });       // 인터넷 끊김·로그인 필요 → 받아 둔 것
+    if (old) return old;
+    throw e;
+  }
+}
+
+// 원본 PDF: 내 드라이브에서 직접. pdf.js 가 필요한 부분만 달라고 하면(Range) 그 부분만 받음
+async function serveOriginal(req, segs) {
+  const f = await resolve("root", segs);
+  if (!f) return new Response("원본을 드라이브에서 찾지 못했어요: " + segs.join("/"), { status: 404 });
+  const type = ctype(segs[segs.length - 1]), size = f.size || 0;
+  const range = /bytes=(\d+)-(\d*)/.exec(req.headers.get("range") || "");
+  if (range && size) {
+    const a = +range[1], b = range[2] ? Math.min(+range[2], size - 1) : size - 1;
+    const r = await download("root", segs, { headers: { Range: `bytes=${a}-${b}` } });
+    const h = { "Content-Type": type, "Content-Range": `bytes ${a}-${b}/${size}`, "Content-Length": String(b - a + 1), "Accept-Ranges": "bytes" };
+    if (r.status === 206) return new Response(r.body, { status: 206, headers: h });
+    if (r.ok) return new Response((await r.arrayBuffer()).slice(a, b + 1), { status: 206, headers: h });   // 부분 받기를 무시한 경우
+    return r;
+  }
+  // 전체 요청: 머리글만 먼저 주고 내용은 실제로 읽을 때 받음 → pdf.js 가 '부분 받기'로 바꾸면 바로 끊음
+  const ctl = new AbortController();
+  let reader = null, cancelled = false;
+  const body = new ReadableStream({
+    async pull(c) {
+      try {
+        if (!reader) {
+          // 큰 파일: pdf.js 는 머리글만 보고 이 요청을 끊은 뒤 필요한 부분만 다시 달라고 함 → 잠깐 기다려서
+          // 끊기면 아예 받지 않음 (작은 파일은 바로 받음)
+          if (size > BIG_FILE) await new Promise(r => setTimeout(r, 2500));
+          if (cancelled) return;
+          const r = await download("root", segs, { signal: ctl.signal });
+          if (!r.ok) { c.error(new Error("드라이브 " + r.status)); return; }
+          reader = r.body.getReader();
+        }
+        const { done, value } = await reader.read();
+        if (done) c.close(); else c.enqueue(value);
+      } catch (e) { c.error(e); }
+    },
+    cancel() { cancelled = true; ctl.abort(); },
+  }, { highWaterMark: 0 });
+  const h = { "Content-Type": type, "Accept-Ranges": "bytes" };
+  if (size) h["Content-Length"] = String(size);
+  return new Response(body, { headers: h });
+}
+
+self.addEventListener("fetch", event => {
+  const req = event.request;
+  if (req.method !== "GET") return;
+  const url = new URL(req.url), base = new URL("./", self.registration.scope);
+  if (url.origin !== base.origin || !url.pathname.startsWith(base.pathname)) return;
+  const rel = url.pathname.slice(base.pathname.length);
+  if (!DATA_RE.test(rel)) return;                                   // 앱 화면 파일은 그대로 (호스팅에서)
+  let segs;
+  try { segs = rel.split("/").map(decodeURIComponent); } catch (e) { return; }
+  const job = segs[0] === "files" ? serveOriginal(req, segs.slice(1)) : serveData(url, segs);
+  event.respondWith(job.catch(e => new Response(String(e && e.message || e), { status: e instanceof NeedAuth ? 401 : 502 })));
+});
+
+self.addEventListener("message", e => {
+  const m = e.data || {};
+  if (m.type === "drive-token") { TOK = null; warm(); }
+  if (m.type === "drive-cfg") { CFG = null; IDS = new Map(); warming = null; kvSet("ids", {}).catch(() => {}); }
+});

@@ -112,7 +112,7 @@
     <h1>📁 Drive 시각자료 색인</h1>
     <input id="folder" type="text" placeholder="Drive 폴더 URL, 또는 내 PC 폴더 경로 (예: G:\내 드라이브\건축시공기술사)">
     <button id="btnIndex" class="primary">색인 시작</button>
-    <button id="btnExport" title=".env의 EXPORT_DIR(NAS 폴더)로 보기 전용 사이트를 내보냅니다">NAS로 내보내기</button>
+    <button id="btnExport" title=".env의 EXPORT_DIR(구글 드라이브 G: 또는 NAS 폴더)로 보기용 데이터를 내보냅니다">내보내기</button>
   </div>
   <div class="row">
     <div class="bar"><div id="bar"></div></div>
@@ -162,6 +162,7 @@
 
 <script>
 const STATIC_MODE = false;   // 내보내기(NAS) 버전에서는 true 로 바뀜 → 서버 없이 브라우저에서 검색
+const DRIVE_MODE = false;    // 드라이브 방식 앱(drive-app)에서는 true → 데이터를 구글 드라이브에서 받음 (drive.js)
 const KINDS = { "": "전체", figure: "그림", table: "표", flowchart: "플로우차트", chart: "차트",
                 diagram: "다이어그램", photo: "사진", screenshot: "스크린샷", handwriting: "필기", text: "본문" };
 const $ = id => document.getElementById(id);
@@ -889,7 +890,10 @@ let loading = false;
 async function loadAll() {
   if (loading) return; loading = true;
   try {
-    DATA = expandData(await fetch(STATIC_MODE ? "data.json" : "/api/data", { cache: "no-cache" }).then(r => r.json()));
+    const r0 = await fetch(STATIC_MODE ? "data.json" : "/api/data", { cache: "no-cache" });
+    if (!r0.ok) throw new Error(r0.status === 401 ? "구글 드라이브에 연결하면 바로 열려요" : `데이터를 받지 못했어요 (${r0.status})`);
+    DATA = expandData(await r0.json());
+    window.DATA_OK = true;
     TEXT = {}; pageIndex = null; prepare(); countKinds();
     const head = `${DATA.meta.folder_name ? "📂 " + DATA.meta.folder_name + " · " : ""}시각자료 페이지 ${DATA.pages.length} · 업데이트 ${DATA.meta.exported_at}`;
     if (STATIC_MODE) $("status").textContent = head + " · 검색 준비 중…";
@@ -902,14 +906,16 @@ async function loadAll() {
     prepare(); aiButton(); search(); keyBar(); renderHist();
     handleShare();
     if (STATIC_MODE) $("status").textContent = head + (res[0].status === "rejected" ? " · 본문 검색 불가(그림 설명만 검색)" : "");
+  } catch (e) {
+    if (!DATA) $("status").textContent = "⚠ " + e.message;
   } finally { loading = false; }
 }
 if (STATIC_MODE) {
   $("adminRow").querySelectorAll("input,button").forEach(el => el.remove());
   document.querySelector(".bar").remove();
 } else poll();
-loadAll();
-loadQuiz();
+if (DRIVE_MODE) DRIVE.boot(() => { loadAll(); loadQuiz(); }).then(ok => { if (ok) { loadAll(); loadQuiz(); } });
+else { loadAll(); loadQuiz(); }
 </script>
 </body>
 </html>

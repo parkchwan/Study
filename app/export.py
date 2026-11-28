@@ -11,7 +11,7 @@ import shutil
 import time
 from pathlib import Path
 
-from .config import settings
+from .config import drive_rel, settings
 from .db import DB
 
 STATIC = Path(__file__).parent / "static"
@@ -39,12 +39,20 @@ ORIGINAL_EXTS = {".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
 
 
 def original_name(p: dict) -> str:
-    """'원본 열기'용 파일 이름 (내 PC 폴더로 색인한 PDF·이미지만)."""
+    """'원본 열기'용 파일 이름 (내 PC 폴더로 색인한 PDF·이미지만).
+
+    NAS 방식: files/ 아래 복사본 이름. 드라이브 방식: 구글 드라이브 '내 드라이브' 기준 경로(복사하지 않고
+    태블릿이 원본을 직접 읽음, 글자마다 %인코딩)."""
     ap = p.get("abs_path")
-    if not ap or not settings.export_originals:
+    if not ap or Path(ap).suffix.lower() not in ORIGINAL_EXTS:
         return ""
-    ext = Path(ap).suffix.lower()
-    return f"{p['file_id']}{ext}" if ext in ORIGINAL_EXTS else ""
+    if settings.site_mode == "drive":
+        from urllib.parse import quote
+        rel = drive_rel(ap)
+        return "/".join(quote(x, safe="") for x in rel.split("/")) if rel else ""
+    if not settings.export_originals:
+        return ""
+    return f"{p['file_id']}{Path(ap).suffix.lower()}"
 
 
 def _pdf_pages(path: str) -> int:
@@ -103,7 +111,7 @@ def build_payload(db: DB) -> tuple[dict, dict, list]:
         texts[p["page_key"]] = [p["t"], [[it["description"] or "", it["keywords"] or ""] for it in p["items"]],
                                 c.get("summary", ""), c.get("concepts", []), c.get("questions", [])]
     data = {
-        "meta": {"folder_name": db.get_meta("folder_name"), "v": 2,
+        "meta": {"folder_name": db.get_meta("folder_name"), "v": 2, "site": settings.site_mode,
                  "ai": {"model": db.get_meta("gemini_model") or settings.gemini_model},
                  "exported_at": time.strftime("%Y-%m-%d %H:%M")},
         "files": files,      # [파일명, 경로, 링크, 총쪽수, 이미지버전, 원본파일이름(files/ 아래, 없으면 "")]
@@ -182,20 +190,23 @@ def export_site(db: DB, out_dir: Path, api_budget_s: float | None = None) -> dic
     tmp = out_dir / "data.json.tmp"
     tmp.write_text(dump(data), encoding="utf-8")
     keep = {p["page_key"] + ".webp" for p in pages}
-    _copy_viewer(out_dir)
-    if settings.export_originals:
-        _sync_originals(db, out_dir / "files", {f[5] for f in data["files"] if f[5]})
+    drive = settings.site_mode == "drive"
+    if not drive:           # 드라이브 방식은 화면(앱)을 무료 호스팅에 따로 두고, 여기엔 데이터만 (원본도 복사 안 함)
+        _copy_viewer(out_dir)
+        if settings.export_originals:
+            _sync_originals(db, out_dir / "files", {f[5] for f in data["files"] if f[5]})
     _sync_dir(settings.pages_dir, out_dir / "img" / "pages", keep)
     _sync_dir(settings.thumbs_dir, out_dir / "img" / "thumbs", keep)
-    html = (STATIC / "index.html").read_text(encoding="utf-8")
-    html = html.replace("const STATIC_MODE = false;", "const STATIC_MODE = true;", 1)
-    (out_dir / "index.html").write_text(html, encoding="utf-8")
+    if not drive:
+        html = (STATIC / "index.html").read_text(encoding="utf-8")
+        html = html.replace("const STATIC_MODE = false;", "const STATIC_MODE = true;", 1)
+        (out_dir / "index.html").write_text(html, encoding="utf-8")
     qs = load_questions()
     if qs:                                      # 첫 화면의 '오늘의 기출' (없으면 이전 파일 유지 — NAS가 매일 갱신)
         (out_dir / "questions.json").write_text(dump(qs), encoding="utf-8")
     tmp.replace(out_dir / "data.json")          # 마지막에 교체 → 보는 중에도 깨지지 않음
-    res = {"dir": str(out_dir), "pages": len(pages)}
-    if settings.api_export:                     # 학습 앱 연동 (NAS 검색 API·드라이브 내보내기·골격 생성용)
+    res = {"dir": str(out_dir), "pages": len(pages), "site": settings.site_mode}
+    if settings.api_export:                     # 학습 앱 연동 (검색 API·드라이브 내보내기·골격 생성용)
         from .apiexport import export_api
         res["api"] = export_api(db, out_dir, budget_s=api_budget_s)
     return res

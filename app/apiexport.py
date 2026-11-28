@@ -1,5 +1,8 @@
 """학습 앱 연동용 내보내기 (PC에서 실행 → NAS의 EXPORT_DIR/api/ 에 저장).
 
+드라이브 방식(SITE_MODE=drive)에서는 api/ 는 PC 안(data/api, 골격 생성이 PC에서 돎)이고,
+export/ 에 해당하는 것은 G: 드라이브의 '_drive_index_export'에 바로 씀 (구글 드라이브 프로그램이 올림).
+
 NAS(DS216play)는 PDF를 열거나 그림을 자를 수 없으므로 무거운 일은 전부 PC에서 미리 해 둠.
  - api/pages.jsonl   : NAS 검색 API가 읽는 페이지 목록 (한 줄 = 한 페이지)
  - api/emb.bin       : pages.jsonl 순서의 의미 검색 벡터 (int8)
@@ -174,8 +177,13 @@ class _Renderer:
         return None, [], 1.0
 
 
-def make_assets(page: dict, out_api: Path, rend: _Renderer) -> list[str | None]:
-    """페이지 이미지 1장 + 항목별 그림 조각. 항목마다 그림 파일 이름(없으면 None) 반환."""
+def make_assets(page: dict, out_api: Path, rend: _Renderer, figs_dir: Path | None = None,
+                reuse: bool = False) -> list[str | None]:
+    """페이지 이미지 1장 + 항목별 그림 조각. 항목마다 그림 파일 이름(없으면 None) 반환.
+
+    reuse: 이미 같은 이름의 그림 조각이 있으면 다시 쓰지 않음 (드라이브 방식으로 처음 옮길 때, NAS가 올려 둔
+    조각을 그대로 두어 구글 드라이브가 수만 개를 다시 올리지 않게)."""
+    figs_dir = figs_dir or out_api / FIGS
     im, regs, scale = rend.render(page.get("abs_path"), page["page_no"], page["page_key"])
     kinds = [it["kind"] for it in page["items"]]
     if im is None:
@@ -200,7 +208,9 @@ def make_assets(page: dict, out_api: Path, rend: _Renderer) -> list[str | None]:
                 whole = im.crop(_trim_box(im))
             crop = whole
         name = f"{key}_{i}.jpg"
-        _save_jpg(_fit_width(crop, FIG_W), out_api / FIGS / name, FIG_Q)
+        dst = figs_dir / name
+        if not (reuse and dst.exists() and dst.stat().st_size > 0):
+            _save_jpg(_fit_width(crop, FIG_W), dst, FIG_Q)
         names.append(name)
     return names
 
@@ -257,18 +267,28 @@ def _write_jsonl_split(rows_by_book: dict[str, list[dict]], dst: Path) -> list[s
     return written
 
 
-def export_api(db: DB, out_dir: Path, budget_s: float | None = None) -> dict:
+def export_api(db: DB, out_dir: Path, budget_s: float | None = None,
+               api: Path | None = None, learn: Path | None = None) -> dict:
     """EXPORT_DIR/api/ 갱신. 바뀐 페이지의 이미지만 새로 만듦. budget_s 초가 지나면 이미지 만들기는
-    다음 번으로 미룸 (색인 중 10분마다 하는 중간 내보내기가 길어지지 않게)."""
+    다음 번으로 미룸 (색인 중 10분마다 하는 중간 내보내기가 길어지지 않게).
+
+    api: 골격 생성용 데이터 폴더, learn: 학습앱용 폴더(드라이브 _drive_index_export 모양).
+    비우면 NAS 방식은 out_dir/api, out_dir/api/export / 드라이브 방식은 settings.api_dir, settings.learn_dir."""
     from . import embed
     started = time.time()
-    api = Path(out_dir) / "api"
+    drive = settings.site_mode == "drive"
+    if api is None:
+        api = settings.api_dir if drive else Path(out_dir) / "api"
+    if learn is None:
+        learn = settings.learn_dir if drive else api / "export"
+    api, learn = Path(api), Path(learn)
+    figs_dir = learn / "figs"
     old_figs = api / "figs"
-    if old_figs.is_dir() and not (api / FIGS).exists():      # 예전 위치(api/figs) → 새 위치로 옮김 (다시 만들 필요 없음)
-        (api / "export").mkdir(parents=True, exist_ok=True)
-        old_figs.rename(api / FIGS)
-    for d in ("pages", FIGS, "export"):
-        (api / d).mkdir(parents=True, exist_ok=True)
+    if old_figs.is_dir() and not figs_dir.exists():      # 예전 위치(api/figs) → 새 위치로 옮김 (다시 만들 필요 없음)
+        learn.mkdir(parents=True, exist_ok=True)
+        old_figs.rename(figs_dir)
+    for d in (api / "pages", figs_dir, learn):
+        d.mkdir(parents=True, exist_ok=True)
     man_path = api / "assets.json"
     try:
         manifest: dict = json.loads(man_path.read_text(encoding="utf-8"))
@@ -287,7 +307,7 @@ def export_api(db: DB, out_dir: Path, budget_s: float | None = None) -> dict:
                 pending += 1
                 continue
             try:
-                figs = make_assets(p, api, rend)
+                figs = make_assets(p, api, rend, figs_dir, reuse=m is None)
             except Exception as e:          # 한 페이지 실패가 전체를 멈추지 않게
                 log.warning("그림 자르기 실패 %s: %s", p["page_key"], e)
                 figs = [None] * len(p["items"])
@@ -300,9 +320,9 @@ def export_api(db: DB, out_dir: Path, budget_s: float | None = None) -> dict:
     live = {p["page_key"] for p in pages}
     for k in list(manifest):
         if k not in live:                                      # 지워진 페이지의 이미지 정리
-            for f in [f"pages/{k}.jpg"] + [f"{FIGS.as_posix()}/{n}" for n in manifest[k].get("figs") or [] if n]:
+            for f in [api / "pages" / f"{k}.jpg"] + [figs_dir / n for n in manifest[k].get("figs") or [] if n]:
                 try:
-                    (api / f).unlink()
+                    f.unlink()
                 except OSError:
                     pass
             del manifest[k]
@@ -345,10 +365,10 @@ def export_api(db: DB, out_dir: Path, budget_s: float | None = None) -> dict:
     (api / "pages.jsonl.part").replace(api / "pages.jsonl")    # 마지막에 교체 → NAS API가 이걸 보고 다시 읽음
 
     # 2) 드라이브용 전체 색인 (책별 JSONL)
-    files = _write_jsonl_split(by_book, api / "export")
+    files = _write_jsonl_split(by_book, learn)
     # 3) 학습앱이 요청한 페이지 전체 이미지 (주제 비교 탭) — 색인에 없는 글 페이지도 PDF에서 그림
     left = None if budget_s is None else max(0.0, budget_s - (time.time() - started))
-    req = export_requested_pages(db, api / "export" / "pages", left)
+    req = export_requested_pages(db, learn / "pages", left)
     return {"pages": len(lines), "images_made": made, "images_pending": pending + req.get("pending", 0),
             "jsonl": files, "page_request": req}
 
