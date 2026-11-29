@@ -49,7 +49,14 @@ def original_name(p: dict) -> str:
     if settings.site_mode == "drive":
         from urllib.parse import quote
         rel = drive_rel(ap)
-        return "/".join(quote(x, safe="") for x in rel.split("/")) if rel else ""
+        if not rel:
+            return ""
+        parts = rel.split("/")
+        # 예전 버전이 옮긴 파일 위치를 소문자로 저장한 경우 → 화면에 보이는 경로·파일 이름(원래 대소문자)으로 바로잡음
+        tail = [x for x in str(p.get("path") or "").split("/") if x] + [p.get("file_name") or parts[-1]]
+        if len(parts) >= len(tail) and [x.lower() for x in parts[-len(tail):]] == [x.lower() for x in tail]:
+            parts = parts[:-len(tail)] + tail
+        return "/".join(quote(x, safe="") for x in parts)
     if not settings.export_originals:
         return ""
     return f"{p['file_id']}{Path(ap).suffix.lower()}"

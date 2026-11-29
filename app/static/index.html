@@ -309,11 +309,13 @@ function openViewer(i) {
   if (state.q) remember(state.q);                       // 결과를 열어 봤으면 그 검색어는 기록
   state.cur = i; doc.p = p; doc.page = p.page_no;
   const t0 = performance.now();
-  const img = $("vimg"); img.hidden = false; $("vcanvas").hidden = true;
+  const img = $("vimg"); img.hidden = false; $("vcanvas").hidden = true; img.onerror = null;
   img.src = imgUrl("thumbs", p);                       // 캐시된 썸네일을 먼저 보여주고
   const full = new Image();
   full.onload = () => { if (state.cur === i) { img.src = full.src;
     $("vtime").textContent = `페이지 표시: ${((performance.now() - t0) / 1000).toFixed(2)}초`; } };
+  // 페이지 그림이 없으면(아직 안 올라감 등) 원본 PDF에서 그 쪽을 바로 그림
+  full.onerror = () => { if (state.cur === i && doc.page === p.page_no && p.orig && /\.pdf$/i.test(p.orig)) showDocPage(p.page_no, true); };
   full.src = imgUrl("pages", p);                       // 고해상도로 교체
   $("vtitle").textContent = p.file_name;
   $("vsub").textContent = `${p.file_name} · ${p.page_no} / ${p.page_count}쪽`;
@@ -369,14 +371,15 @@ function loadPdfJs() {
   return new Promise((ok, bad) => { const sc = document.createElement("script"); sc.src = "pdfjs/pdf.min.js";
     sc.onload = () => { pdfjsLib.GlobalWorkerOptions.workerSrc = "pdfjs/pdf.worker.min.js"; ok(); }; sc.onerror = bad; document.head.append(sc); });
 }
-async function showDocPage(n) {
+async function showDocPage(n, fromPdf) {
   const p = doc.p; if (!p || n < 1 || n > p.page_count) return;
   doc.page = n; const my = ++doc.busy;
   const label = `${p.file_name} · ${n} / ${p.page_count}쪽`;
   $("vsub").textContent = label + (n === p.page_no ? "" : "  (검색 결과 쪽: " + p.page_no + ")");
   edgeState(); $("stage").scrollTop = 0;
-  const known = pageImg(p, n), img = $("vimg"), cv = $("vcanvas");
+  const known = fromPdf ? null : pageImg(p, n), img = $("vimg"), cv = $("vcanvas");
   if (known) {                                            // 색인된 쪽: 이미지로 즉시
+    img.onerror = () => { img.onerror = null; if (doc.page === n && my === doc.busy) showDocPage(n, true); };   // 그림이 없으면 원본에서
     img.src = imgUrl("pages", known); img.hidden = false; cv.hidden = true; return;
   }
   if (!(p.orig && /\.pdf$/i.test(p.orig))) return;

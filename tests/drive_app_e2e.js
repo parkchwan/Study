@@ -39,6 +39,15 @@ const T = 20000;
     await p.waitForFunction(() => { const i = document.getElementById("vimg"); return /img\/pages\//.test(i.src) && i.complete && i.naturalWidth > 0; }, null, { timeout: T });
     out.pageOk = true;
 
+    // 페이지 그림이 드라이브에 없는 쪽 → 원본 PDF에서 그 쪽을 그려 보여 줌
+    await p.click("#close");
+    await p.fill("#q", "CLT");
+    await p.press("#q", "Enter");
+    await p.waitForFunction(() => document.querySelectorAll(".card").length > 0 && /CLT/.test(document.querySelector(".card").textContent), null, { timeout: T });
+    await p.click(".card");
+    await p.waitForFunction(() => { const c = document.getElementById("vcanvas"); return !c.hidden && c.width > 0; }, null, { timeout: T });
+    out.fallbackOk = true;
+
     out.range = await p.evaluate(async big => {                       // 원본 일부만 받기
       const r = await fetch(big, { headers: { Range: "bytes=0-99" } });
       const buf = await r.arrayBuffer();

@@ -138,7 +138,7 @@ class IndexJob:
             if cand and len(cand) == 1:
                 old = cand.pop()
                 meta["file_id"] = old
-                self.db.relocate(old, meta["path"], meta.get("_local_key"))
+                self.db.relocate(old, meta["path"], meta.get("_local") or meta.get("_local_key"))
                 moved += 1
         if moved:
             st["moved"] = moved

@@ -231,6 +231,9 @@ def test_drive_app_in_browser(drive_export, tmp_path):
     my, _, _ = drive_export
     (my / "기타").mkdir()
     big_pdf(my / "기타" / "큰 파일.pdf")
+    data = json.loads((my / "_drive_index_site" / "data.json").read_text(encoding="utf-8"))
+    k1 = next(pg[0] for pg in data["pages"] if pg[2] == 1)
+    (my / "_drive_index_site" / "img" / "pages" / f"{k1}.webp").unlink()       # 드라이브에 안 올라간 페이지 그림
     from app.driveapp import build
     app = build(tmp_path / "drive-app")
     (app / "mockgis.js").write_text(MOCK_GIS, encoding="utf-8")
@@ -263,7 +266,17 @@ def test_drive_app_in_browser(drive_export, tmp_path):
     assert any(x["range"] for x in log), "부분 받기를 안 씀"
     assert not [x for x in log if x["alt"] == "media" and not x["range"] and x.get("sent") == big], "큰 원본을 통째로 받음"
     assert sent < big
-    assert out["origOk"], out                                                  # 색인된 교재의 '원본 열기'
+    assert out["origOk"] and out["fallbackOk"], out                                                  # 색인된 교재의 '원본 열기'
     assert out["offline"].startswith("📂") or "시각자료 페이지 2" in out["offline"], out   # 열쇠 없어도 받아 둔 데이터로 열림
     assert out["renewed"] >= 1, out                                            # 열쇠가 끝나면 화면 누를 때 자동 갱신
     print("PDF 전체", big, "부분 받기로 받은 양", sent)
+
+
+def test_original_name_fixes_lowercased_path(monkeypatch):
+    """예전 버전이 옮긴 파일 위치를 소문자로 저장했어도, 드라이브 원본 경로는 원래 대소문자로."""
+    from app import config
+    from app.export import original_name
+    monkeypatch.setattr(config.settings, "site_mode_env", "drive")
+    p = {"abs_path": r"g:\내 드라이브\건축시공기술사\예문사 용어 voca, 기술지침\용어 voca 291제_ocr.pdf",
+         "path": "/예문사 용어 VOCA, 기술지침", "file_name": "용어 VOCA 291제_ocr.pdf", "file_id": "x"}
+    assert urllib.parse.unquote(original_name(p)) == "건축시공기술사/예문사 용어 VOCA, 기술지침/용어 VOCA 291제_ocr.pdf"
