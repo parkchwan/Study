@@ -173,6 +173,41 @@ def _sync_originals(db: DB, dst: Path, keep: set[str]) -> None:
             d.unlink()
 
 
+def repair_renders(db: DB, keys: set[str]) -> int:
+    """페이지 그림(webp)이 없어진 쪽을 원본에서 다시 그림 (폴더 정리·옮기기 중에 지워진 경우 등). 만든 수 반환."""
+    import logging
+    from . import extract
+    missing: dict[str, list[tuple[str, int]]] = {}
+    for p in db.export_pages():
+        k = p["page_key"]
+        if k in keys and not (settings.pages_dir / f"{k}.webp").exists():
+            ap = p.get("abs_path")
+            if ap and Path(ap).exists():
+                missing.setdefault(ap, []).append((k, p["page_no"]))
+    made = 0
+    for ap, todo in missing.items():
+        try:
+            if ap.lower().endswith(".pdf"):
+                import pymupdf
+                with pymupdf.open(ap) as d:
+                    for k, n in todo:
+                        if 1 <= n <= d.page_count:
+                            png = d[n - 1].get_pixmap(dpi=settings.page_dpi).tobytes("png")
+                            extract.save_renders(png, settings.pages_dir / f"{k}.webp",
+                                                 settings.thumbs_dir / f"{k}.webp", settings.thumb_px)
+                            made += 1
+            else:
+                for k, _n in todo:
+                    extract.save_renders(Path(ap).read_bytes(), settings.pages_dir / f"{k}.webp",
+                                         settings.thumbs_dir / f"{k}.webp", settings.thumb_px)
+                    made += 1
+        except Exception as e:          # 한 파일이 깨져도 나머지는 계속
+            logging.warning("페이지 그림 다시 만들기 실패 %s: %s", ap, e)
+    if made:
+        logging.info("없어진 페이지 그림 %d쪽을 다시 만듦", made)
+    return made
+
+
 def export_site(db: DB, out_dir: Path, api_budget_s: float | None = None) -> dict:
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -217,6 +252,7 @@ def export_site(db: DB, out_dir: Path, api_budget_s: float | None = None) -> dic
         _copy_viewer(out_dir)
         if settings.export_originals:
             _sync_originals(db, out_dir / "files", {f[5] for f in data["files"] if f[5]})
+    repaired = repair_renders(db, {p["page_key"] for p in pages})
     _sync_dir(settings.pages_dir, out_dir / "img" / "pages", keep)
     _sync_dir(settings.thumbs_dir, out_dir / "img" / "thumbs", keep)
     if not drive:
@@ -227,7 +263,7 @@ def export_site(db: DB, out_dir: Path, api_budget_s: float | None = None) -> dic
     if qs:                                      # 첫 화면의 '오늘의 기출' (없으면 이전 파일 유지 — NAS가 매일 갱신)
         (out_dir / "questions.json").write_text(dump(qs), encoding="utf-8")
     commit(tmp, "data.json")                    # 마지막에 교체 → 보는 중에도 깨지지 않음
-    res = {"dir": str(out_dir), "pages": len(pages), "site": settings.site_mode}
+    res = {"dir": str(out_dir), "pages": len(pages), "site": settings.site_mode, "repaired": repaired}
     if settings.api_export:                     # 학습 앱 연동 (검색 API·드라이브 내보내기·골격 생성용)
         from .apiexport import export_api
         res["api"] = export_api(db, out_dir, budget_s=api_budget_s)

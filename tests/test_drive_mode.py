@@ -280,3 +280,18 @@ def test_original_name_fixes_lowercased_path(monkeypatch):
     p = {"abs_path": r"g:\내 드라이브\건축시공기술사\예문사 용어 voca, 기술지침\용어 voca 291제_ocr.pdf",
          "path": "/예문사 용어 VOCA, 기술지침", "file_name": "용어 VOCA 291제_ocr.pdf", "file_id": "x"}
     assert urllib.parse.unquote(original_name(p)) == "건축시공기술사/예문사 용어 VOCA, 기술지침/용어 VOCA 291제_ocr.pdf"
+
+
+def test_export_repairs_missing_page_images(drive_export, tmp_path):
+    """PC의 페이지 그림이 없어졌으면(폴더 정리 중 지워짐 등) 내보낼 때 원본에서 다시 그려 드라이브에도 올림."""
+    from app.config import settings
+    from app.export import export_site
+    my, _, db = drive_export
+    gone = sorted(settings.pages_dir.glob("*.webp"))[0]
+    gone.unlink()
+    (settings.thumbs_dir / gone.name).unlink()
+    (my / "_drive_index_site" / "img" / "pages" / gone.name).unlink()
+    res = export_site(db, my / "_drive_index_site")
+    assert res["repaired"] == 1
+    assert gone.exists() and (settings.thumbs_dir / gone.name).exists()
+    assert (my / "_drive_index_site" / "img" / "pages" / gone.name).exists()
