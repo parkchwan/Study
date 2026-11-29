@@ -172,6 +172,22 @@ def export_site(db: DB, out_dir: Path, api_budget_s: float | None = None) -> dic
     from . import embed
     data, texts, thes = build_payload(db)
     pages = [{"page_key": p[0]} for p in data["pages"]]
+    drive = settings.site_mode == "drive"
+    # 임시 파일 → 다 쓴 뒤 교체 (보는 중에도 깨지지 않게). 드라이브 방식은 임시 파일을 PC 안에 두고 복사
+    # (G: 에 .tmp 를 만들면 구글 드라이브가 그것까지 올리고, 이름 바꾸기가 업로드 뒤로 밀림)
+    stage = settings.data_dir / "stage"
+
+    def tmp_of(name: str) -> Path:
+        if drive:
+            stage.mkdir(parents=True, exist_ok=True)
+            return stage / name
+        return out_dir / (name + ".tmp")
+
+    def commit(tmp: Path, name: str) -> None:
+        if drive:
+            shutil.copyfile(tmp, out_dir / name)
+        else:
+            tmp.replace(out_dir / name)
     stamp = time.strftime("%Y%m%d%H%M%S")
     data["meta"]["text"] = f"text.json?{stamp}"
     data["meta"]["thesaurus"] = f"thesaurus.json?{stamp}"
@@ -179,18 +195,17 @@ def export_site(db: DB, out_dir: Path, api_budget_s: float | None = None) -> dic
     if any(blob):
         # 페이지 순서대로 이어 붙인 의미 벡터. API 키는 넣지 않음 (태블릿에서 직접 입력)
         data["meta"]["embed"] = {"file": f"embeddings.bin?{stamp}", "dim": embed.DIM, "model": settings.embed_model}
-        b = out_dir / "embeddings.bin.tmp"
+        b = tmp_of("embeddings.bin")
         b.write_bytes(blob)
-        b.replace(out_dir / "embeddings.bin")
+        commit(b, "embeddings.bin")
     dump = lambda o: json.dumps(o, ensure_ascii=False, separators=(",", ":"))
     for name, obj in (("text.json", texts), ("thesaurus.json", thes)):
-        t = out_dir / (name + ".tmp")
+        t = tmp_of(name)
         t.write_text(dump(obj), encoding="utf-8")
-        t.replace(out_dir / name)
-    tmp = out_dir / "data.json.tmp"
+        commit(t, name)
+    tmp = tmp_of("data.json")
     tmp.write_text(dump(data), encoding="utf-8")
     keep = {p["page_key"] + ".webp" for p in pages}
-    drive = settings.site_mode == "drive"
     if not drive:           # 드라이브 방식은 화면(앱)을 무료 호스팅에 따로 두고, 여기엔 데이터만 (원본도 복사 안 함)
         _copy_viewer(out_dir)
         if settings.export_originals:
@@ -204,7 +219,7 @@ def export_site(db: DB, out_dir: Path, api_budget_s: float | None = None) -> dic
     qs = load_questions()
     if qs:                                      # 첫 화면의 '오늘의 기출' (없으면 이전 파일 유지 — NAS가 매일 갱신)
         (out_dir / "questions.json").write_text(dump(qs), encoding="utf-8")
-    tmp.replace(out_dir / "data.json")          # 마지막에 교체 → 보는 중에도 깨지지 않음
+    commit(tmp, "data.json")                    # 마지막에 교체 → 보는 중에도 깨지지 않음
     res = {"dir": str(out_dir), "pages": len(pages), "site": settings.site_mode}
     if settings.api_export:                     # 학습 앱 연동 (검색 API·드라이브 내보내기·골격 생성용)
         from .apiexport import export_api

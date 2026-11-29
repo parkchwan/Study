@@ -891,7 +891,9 @@ async function loadAll() {
   if (loading) return; loading = true;
   try {
     const r0 = await fetch(STATIC_MODE ? "data.json" : "/api/data", { cache: "no-cache" });
-    if (!r0.ok) throw new Error(r0.status === 401 ? "구글 드라이브에 연결하면 바로 열려요" : `데이터를 받지 못했어요 (${r0.status})`);
+    if (!r0.ok) throw new Error(r0.status === 401 ? "구글 드라이브에 연결하면 바로 열려요"
+      : DRIVE_MODE && r0.status === 404 ? "드라이브에 데이터가 아직 없어요 — PC 내보내기와 구글 드라이브 업로드가 끝나면 열려요"
+      : `데이터를 받지 못했어요 (${r0.status})`);
     DATA = expandData(await r0.json());
     window.DATA_OK = true;
     TEXT = {}; pageIndex = null; prepare(); countKinds();

@@ -39,8 +39,9 @@ const DRIVE = (() => {
 
   // ── 화면 (아래쪽 알림 막대 + 설정 창) ──
   const css = `
-  #dvBar{position:fixed;left:0;right:0;bottom:0;z-index:50;display:flex;gap:8px;align-items:center;flex-wrap:wrap;
-    padding:10px 14px;background:#1d4ed8;color:#fff;font-size:14px;box-shadow:0 -2px 12px rgba(0,0,0,.25)}
+  #dvBar{position:fixed;left:0;right:0;top:0;z-index:100;display:flex;gap:8px;align-items:center;flex-wrap:wrap;
+    padding:calc(10px + env(safe-area-inset-top)) 14px 10px;background:#1d4ed8;color:#fff;font-size:15px;
+    box-shadow:0 2px 12px rgba(0,0,0,.35)}
   #dvBar span{flex:1;min-width:160px}
   #dvBar button{padding:8px 14px;border-radius:8px;border:0;background:#fff;color:#1d4ed8;font-weight:600;font-size:14px}
   #dvBar .x{background:transparent;color:#fff;border:1px solid rgba(255,255,255,.5);font-weight:400}
@@ -53,7 +54,7 @@ const DRIVE = (() => {
   #dvSet .btns{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
   #dvSet button{padding:9px 14px;border-radius:8px;border:1px solid var(--line,#ccc);background:var(--panel,#fff);color:inherit;font-size:14px}
   #dvSet button.go{background:#2563eb;border-color:#2563eb;color:#fff;font-weight:600}
-  #dvGear{position:fixed;right:10px;bottom:10px;z-index:40;width:34px;height:34px;border-radius:50%;border:1px solid var(--line,#ccc);
+  #dvGear{position:fixed;right:10px;bottom:calc(10px + env(safe-area-inset-bottom));z-index:40;width:34px;height:34px;border-radius:50%;border:1px solid var(--line,#ccc);
     background:var(--panel,#fff);color:var(--muted,#666);font-size:16px;opacity:.75}`;
   function ensureCss() { if (!document.getElementById("dvCss")) { const s = document.createElement("style"); s.id = "dvCss"; s.textContent = css; document.head.appendChild(s); } }
   const escH = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));

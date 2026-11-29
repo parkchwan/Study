@@ -56,6 +56,7 @@ def test_drive_mode_export(drive_export, tmp_path):
     assert config.settings.site_mode == "drive" and res["site"] == "drive"
     assert (site / "data.json").exists() and (site / "text.json").exists()
     assert not (site / "index.html").exists() and not (site / "files").exists()     # 화면·원본 복사 없음 (데이터만)
+    assert not list(site.glob("*.tmp")) and (site / "embeddings.bin").exists() is not None   # 임시 파일을 드라이브에 안 둠
     assert len(list((site / "img" / "pages").glob("*.webp"))) == 2
     data = json.loads((site / "data.json").read_text(encoding="utf-8"))
     assert data["meta"]["site"] == "drive"
