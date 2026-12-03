@@ -7,7 +7,11 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-load_dotenv()
+# 앱 폴더의 .env 를 읽음. 윈도우 환경 변수에 같은 이름이 남아 있어도 .env 가 이김
+# (예전 NAS 주소가 환경 변수에 남아 .env 를 고쳐도 안 바뀌던 문제)
+ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
+OS_EXPORT_DIR = os.environ.get("EXPORT_DIR")
+load_dotenv(ENV_FILE if ENV_FILE.exists() else None, override=True)
 
 
 def _int(name: str, default: int) -> int:

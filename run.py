@@ -25,6 +25,12 @@ def main() -> None:
     if port != 8000:
         print(f"※ 8000번 포트가 사용 중입니다 (이전 창이 열려 있을 수 있어요). {port}번으로 시작합니다.")
     url = f"http://localhost:{port}"
+    try:
+        from app.config import ENV_FILE, settings
+        print(f"설정 파일: {ENV_FILE}{'' if ENV_FILE.exists() else ' (없음)'}")
+        print(f"내보내는 곳: {settings.export_dir or '(설정 안 됨)'}  ·  방식: {settings.site_mode}")
+    except Exception:
+        pass
     print(f"[3/3] 서버 시작: {url}  (이 창을 닫으면 종료됩니다)")
     if "--no-browser" not in sys.argv:
         threading.Thread(target=lambda: (time.sleep(2), webbrowser.open(url)), daemon=True).start()

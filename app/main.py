@@ -100,7 +100,12 @@ def export():
     try:
         res = export_site(db, Path(settings.export_dir), api_budget_s=30)
     except OSError as e:
-        raise HTTPException(500, f"내보내기 실패 (내보낼 폴더 접근 확인 — 구글 드라이브 프로그램/NAS): {e}")
+        from .config import ENV_FILE, OS_EXPORT_DIR
+        hint = f"\n\n지금 내보내는 곳: {settings.export_dir}\n읽은 설정 파일: {ENV_FILE}" + (
+            "" if ENV_FILE.exists() else " (없음!)")
+        if OS_EXPORT_DIR and OS_EXPORT_DIR != settings.export_dir:
+            hint += f"\n윈도우 환경 변수 EXPORT_DIR={OS_EXPORT_DIR} 는 무시했어요 (지워도 됨)"
+        raise HTTPException(500, f"내보내기 실패 (내보낼 폴더 접근 확인 — 구글 드라이브 프로그램): {e}{hint}")
     api = res.get("api") or {}
     if api.get("images_pending") and not (_api_thread and _api_thread.is_alive()) and not job.status().get("running"):
         _start_api_export()         # 남은 그림 조각은 뒤에서 계속 만듦 (처음엔 수천 쪽이라 오래 걸림)
