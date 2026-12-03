@@ -78,6 +78,13 @@ def main() -> int:
     print("===== %s 시작 (PC) =====" % time.strftime("%Y-%m-%d %H:%M"), flush=True)
     keep_awake(True)
     try:
+        # 절전에서 막 깨어났을 때는 구글 드라이브(G:)가 아직 안 붙었을 수 있음 → 최대 10분 기다림
+        for _ in range(60):
+            if (skel_dir / "gem_input.json").exists():
+                break
+            if _ == 0:
+                print("구글 드라이브(G:)가 준비되기를 기다리는 중…", flush=True)
+            time.sleep(10)
         if not (skel_dir / "gem_input.json").exists():
             print("드라이브 gemini 폴더를 찾을 수 없습니다: %s\n"
                   " → 구글 드라이브 프로그램이 켜져 있는지, .env 의 DEFAULT_FOLDER 가 맞는지 확인" % skel_dir, flush=True)
