@@ -805,3 +805,19 @@ def test_full_page_folder_indexes_text_pages(env):
     assert "text" in kinds                                  # 내보내기에도 포함 (태블릿 검색에 나옴)
     job.start(str(root), drive_factory=lambda: LocalFolder(root)); job.thread.join(30)
     assert job.status()["skipped"] == 1                     # 다음부터는 건너뜀
+
+
+def test_all_pages_mode_saves_every_page(env, monkeypatch):
+    """FULL_PAGE_DIRS=* (기본): 모든 책의 모든 쪽을 따로 저장 → 보기 화면에서 바로 넘김. 목차 같은 쪽도 포함."""
+    tmp, db, job, settings = env
+    from app.drive import LocalFolder
+    from app.export import build_payload
+    monkeypatch.setattr(settings, "full_page_dirs", ["*"])
+    root = tmp / "책"
+    root.mkdir()
+    make_pdf(root / "a.pdf")
+    job.start(str(root), drive_factory=lambda: LocalFolder(root)); job.thread.join(30)
+    assert db.stats()["pages"] == 3                          # 글만 있는 1쪽까지 전부
+    data, _, _ = build_payload(db)
+    assert sorted(p[2] for p in data["pages"]) == [1, 2, 3]
+    assert all((settings.pages_dir / f"{p[0]}.webp").exists() for p in data["pages"])

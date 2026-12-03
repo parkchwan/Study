@@ -108,6 +108,8 @@ class IndexJob:
     @staticmethod
     def full_pages(meta: dict) -> bool:
         """글만 있는 페이지까지 전부 색인할 파일인가 (FULL_PAGE_DIRS 폴더 안)."""
+        if "*" in settings.full_page_dirs:
+            return True
         parts = [x for x in str(meta.get("path") or "").replace("\\", "/").split("/") if x]
         return any(x in settings.full_page_dirs for x in parts)
 

@@ -97,7 +97,9 @@ def build_payload(db: DB) -> tuple[dict, dict, list]:
                 totals[ap] = _pdf_pages(ap)
             p["page_count"] = totals[ap] or p["page_count"]
         toc = looks_like_toc(p.pop("text", ""))
-        items = [fix_title(it) for it in p["items"] if not is_junk(it) and not (toc and it["kind"] != "handwriting")]
+        # 목차처럼 보이는 쪽은 그림 항목을 버리되, 손글씨와 '본문'(전체 쪽 저장)은 남김 → 책 전체를 넘겨 볼 수 있게
+        items = [fix_title(it) for it in p["items"]
+                 if not is_junk(it) and not (toc and it["kind"] not in ("handwriting", "text"))]
         if items:
             p["items"] = items
             pages.append(p)
