@@ -121,6 +121,28 @@ def test_search_avoids_karaoke_and_mr_videos(monkeypatch):
     assert ytm_ai.score_result("선미 - 보름달", "보름달 1시간 반복", "x", None) < 0
 
 
+def test_never_picks_karaoke_even_listed_as_song(monkeypatch):
+    class FakeYT:
+        def search(self, q, filter, limit):
+            if filter == "songs":  # 노래방 반주가 '노래'로 나온 경우 (실제로 겪음)
+                return [{"videoId": "TTTTTTTTTTT", "title": "[TJ노래방 / MR Live] 밤편지 - IU",
+                         "artists": [{"name": "TJ Karaoke"}], "videoType": "MUSIC_VIDEO_TYPE_ATV"}]
+            if q == "성시경 - 거리에서":
+                return [{"videoId": "KKKKKKKKKKK", "title": "[금영노래방] 거리에서 - 성시경", "artists": [{"name": "KY"}]}]
+            return [
+                {"videoId": "SSSSSSSSSSS", "title": "아이유(IU) - 밤편지 | 2017 SBS 가요대전", "artists": [{"name": "SBS"}]},
+                {"videoId": "LLLLLLLLLLL", "title": "아이유(IU) - 밤편지 [가사/Lyrics]", "artists": [{"name": "웅키"}]},
+            ]
+
+    monkeypatch.setattr(ytm_ai, "_client", lambda: FakeYT())
+    assert ytm_ai.find_track(ytm_ai.Item("아이유 - 밤편지")).videoId == "LLLLLLLLLLL"
+    t = ytm_ai.find_track(ytm_ai.Item("성시경 - 거리에서"))
+    assert t.videoId is None and t.note.startswith("원곡을 못 찾음")
+    assert not ytm_ai.is_unwanted("아이유 밤편지 MR", "[TJ노래방] 밤편지 MR", "TJ")  # MR 을 찾으면 허용
+    assert not ytm_ai.is_unwanted("Mr.Children - Tomorrow never knows", "Tomorrow never knows", "Mr.Children")
+    assert ytm_ai.LOCATION == ""
+
+
 def test_quick_links_builds_music_url_from_redirect(monkeypatch):
     import requests
 

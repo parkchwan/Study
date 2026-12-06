@@ -178,7 +178,7 @@ fun MainScreen(vm: AppViewModel) {
                         val miss = vm.tracks.size - vm.playable.size
                         Text(
                             "${vm.playable.size}곡" + (if (miss > 0) " · 못 찾음 $miss" else "") +
-                                "  ·  누르면 앱에서 그 곡부터, ✕ 는 빼기",
+                                "  ·  누르면 앱에서 그 곡부터 · 엉뚱한 곡은 ‘바꾸기’",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -187,13 +187,17 @@ fun MainScreen(vm: AppViewModel) {
                     val indexOf = vm.tracks.map { if (it.videoId != null) playableIndex++ else -1 }
                     itemsIndexed(vm.tracks, key = { i, t -> "$i/${t.query}" }) { i, t ->
                         val pi = indexOf[i]
-                        TrackRow(
-                            number = i + 1,
-                            track = t,
-                            playing = vm.player != null && pi >= 0 && pi == vm.nowPlaying,
-                            onClick = { if (pi >= 0) vm.playInApp(pi) },
-                            onRemove = { vm.removeAt(i) },
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            TrackRow(
+                                number = i + 1,
+                                track = t,
+                                playing = vm.player != null && pi >= 0 && pi == vm.nowPlaying,
+                                onClick = { if (pi >= 0) vm.playInApp(pi) },
+                                onChange = { vm.openChoices(i) },
+                                onRemove = { vm.removeAt(i) },
+                            )
+                            if (vm.choosing == i) ChoicePanel(vm, i, t)
+                        }
                     }
                 }
             }
@@ -318,7 +322,14 @@ internal fun Actions(vm: AppViewModel, onSave: (String) -> Unit) {
 }
 
 @Composable
-internal fun TrackRow(number: Int, track: Track, playing: Boolean, onClick: () -> Unit, onRemove: () -> Unit) {
+internal fun TrackRow(
+    number: Int,
+    track: Track,
+    playing: Boolean,
+    onClick: () -> Unit,
+    onChange: () -> Unit,
+    onRemove: () -> Unit,
+) {
     val found = track.videoId != null
     val bg = if (playing) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
     Row(
@@ -328,20 +339,11 @@ internal fun TrackRow(number: Int, track: Track, playing: Boolean, onClick: () -
     ) {
         Text(
             "$number",
-            Modifier.width(26.dp),
+            Modifier.width(24.dp),
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        if (track.thumb.isNotEmpty()) {
-            AsyncImage(
-                model = track.thumb,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)),
-            )
-        } else {
-            Box(Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant))
-        }
+        Thumb(track.thumb, 48)
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(
@@ -351,7 +353,9 @@ internal fun TrackRow(number: Int, track: Track, playing: Boolean, onClick: () -
                 overflow = TextOverflow.Ellipsis,
                 color = if (found) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            val sub = if (found) listOf(track.artist, track.album, track.duration).filter { it.isNotBlank() }.joinToString(" · ") else ""
+            val sub = if (found) {
+                listOf(YtMusic.kind(track), track.artist, track.album, track.duration).filter { it.isNotBlank() }.joinToString(" · ")
+            } else ""
             if (sub.isNotEmpty()) {
                 Text(sub, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -371,6 +375,87 @@ internal fun TrackRow(number: Int, track: Track, playing: Boolean, onClick: () -
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        TextButton(onClick = onRemove) { Text("✕") }
+        TextButton(onClick = onChange, contentPadding = PaddingValues(horizontal = 6.dp)) {
+            Text(if (found) "바꾸기" else "고르기")
+        }
+        TextButton(onClick = onRemove, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("✕") }
+    }
+}
+
+@Composable
+private fun Thumb(url: String, sizeDp: Int) {
+    val m = Modifier.size(sizeDp.dp).clip(RoundedCornerShape(8.dp))
+    if (url.isNotEmpty()) {
+        AsyncImage(model = url, contentDescription = null, contentScale = ContentScale.Crop, modifier = m)
+    } else {
+        Box(m.background(MaterialTheme.colorScheme.surfaceVariant))
+    }
+}
+
+/** ‘바꾸기’ 창: 후보(음원·공식 뮤비·영상)를 보여 주고 고르게 한다. 검색어를 고쳐 다시 찾을 수도 있다. */
+@Composable
+internal fun ChoicePanel(vm: AppViewModel, trackIndex: Int, current: Track) {
+    val focus = LocalFocusManager.current
+    Card(Modifier.fillMaxWidth().testTag("choices")) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    vm.choiceQuery, { vm.choiceQuery = it },
+                    label = { Text("검색어") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                Button(onClick = { focus.clearFocus(); vm.loadChoices() }, enabled = !vm.choicesLoading) { Text("검색") }
+            }
+            if (vm.choicesLoading) {
+                Text("찾는 중…", style = MaterialTheme.typography.bodySmall)
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+            vm.choicesError?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+            if (vm.choices.isNotEmpty()) {
+                Text(
+                    "들을 곡을 누르세요. 음원·공식 뮤비가 원곡이에요.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            vm.choices.forEach { c ->
+                CandidateRow(c, selected = c.videoId == current.videoId, onClick = { vm.choose(trackIndex, c) })
+            }
+            TextButton(onClick = { vm.closeChoices() }, modifier = Modifier.align(Alignment.End)) { Text("닫기") }
+        }
+    }
+}
+
+@Composable
+private fun CandidateRow(c: Track, selected: Boolean, onClick: () -> Unit) {
+    val unwanted = YtMusic.isUnwanted(c)
+    val bg = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(bg).clickable(onClick = onClick)
+            .padding(vertical = 4.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Thumb(c.thumb, 40)
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(c.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                listOf(YtMusic.kind(c), c.artist, c.duration).filter { it.isNotBlank() }.joinToString(" · "),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (unwanted || selected) {
+                Text(
+                    if (selected) "지금 고른 곡" else "노래방·MR·커버일 수 있어요",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                )
+            }
+        }
     }
 }

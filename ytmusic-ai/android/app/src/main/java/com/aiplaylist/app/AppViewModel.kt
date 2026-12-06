@@ -15,6 +15,7 @@ import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
@@ -69,6 +70,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var pendingSaveTitle: String? = null
     private var nonce = 0
 
+    /** ‘바꾸기’ 창이 열린 곡의 번호(-1 이면 닫힘), 그 검색어와 후보. */
+    var choosing by mutableIntStateOf(-1)
+        private set
+    var choiceQuery by mutableStateOf("")
+    var choices by mutableStateOf<List<Track>>(emptyList())
+        private set
+    var choicesLoading by mutableStateOf(false)
+        private set
+    var choicesError by mutableStateOf<String?>(null)
+        private set
+    private var choiceJob: Job? = null
+
     val playable: List<Track> get() = tracks.filter { it.videoId != null }
     private val ids: List<String> get() = playable.map { it.videoId!! }
 
@@ -89,6 +102,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         searching = true
         progress = 0 to items.size
         tracks = emptyList()
+        closeChoices()
         player = null
         nowPlaying = -1
         savedUrl = null
@@ -110,8 +124,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val found = playable.size
             val miss = tracks.size - found
             message = when {
+                found == 0 && tracks.any { it.note.startsWith("원곡을") } ->
+                    "원곡을 찾지 못했어요 (노래방·커버만 나옴). 곡마다 ‘고르기’로 직접 골라 보세요."
                 found == 0 -> "곡을 하나도 찾지 못했어요. 인터넷 연결을 확인하거나 잠시 뒤 다시 해 보세요."
-                miss > 0 -> "${found}곡 찾음 · ${miss}곡은 못 찾았어요"
+                miss > 0 -> "${found}곡 찾음 · ${miss}곡은 못 찾았어요 (‘고르기’로 직접 고를 수 있어요)"
                 else -> "${found}곡을 모두 찾았어요"
             }
             searchDone++
@@ -121,16 +137,76 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun removeAt(trackIndex: Int) {
         val removed = tracks.getOrNull(trackIndex) ?: return
         val currentVid = ids.getOrNull(nowPlaying)
+        if (choosing == trackIndex) closeChoices() else if (choosing > trackIndex) choosing--
         tracks = tracks.filterIndexed { i, _ -> i != trackIndex }
+        if (removed.videoId != null) refreshPlayer(currentVid, restartCurrent = false)
+    }
+
+    /** 목록이 바뀐 뒤 앱 안 플레이어를 새 목록으로 맞춘다. 듣던 곡이 그대로면 이어서. */
+    private fun refreshPlayer(currentVid: String?, restartCurrent: Boolean, restartAt: Int = -1) {
         val p = player ?: return
-        if (removed.videoId == null) return
         val newIds = ids
         if (newIds.isEmpty()) {
             closePlayer()
             return
         }
+        if (restartCurrent && restartAt >= 0) {
+            player = p.copy(ids = newIds, index = restartAt.coerceIn(0, newIds.size - 1), keepTime = false, nonce = ++nonce)
+            return
+        }
         val idx = newIds.indexOf(currentVid).takeIf { it >= 0 } ?: nowPlaying.coerceIn(0, newIds.size - 1)
         player = p.copy(ids = newIds, index = idx, keepTime = true, nonce = ++nonce)
+    }
+
+    /** ‘바꾸기’: [trackIndex] 번째 곡의 후보를 찾아 보여 준다. 다시 누르면 닫는다. */
+    fun openChoices(trackIndex: Int) {
+        val t = tracks.getOrNull(trackIndex) ?: return
+        if (choosing == trackIndex) {
+            closeChoices()
+            return
+        }
+        choosing = trackIndex
+        choiceQuery = t.query
+        loadChoices()
+    }
+
+    fun loadChoices(query: String = choiceQuery) {
+        val i = choosing
+        if (i < 0 || query.isBlank()) return
+        choiceQuery = query
+        choiceJob?.cancel()
+        choices = emptyList()
+        choicesError = null
+        choicesLoading = true
+        choiceJob = viewModelScope.launch {
+            val r = runCatching { withContext(Dispatchers.IO) { yt.candidates(query.trim()) } }
+            if (choosing != i) return@launch
+            choicesLoading = false
+            r.onSuccess {
+                choices = it
+                if (it.isEmpty()) choicesError = "결과가 없어요. 검색어를 고쳐 보세요 (예: 가수 이름 + 제목)."
+            }.onFailure { choicesError = "찾지 못했어요: ${it.message}" }
+        }
+    }
+
+    fun closeChoices() {
+        choiceJob?.cancel()
+        choosing = -1
+        choices = emptyList()
+        choicesLoading = false
+        choicesError = null
+    }
+
+    /** 후보 중 [picked] 로 [trackIndex] 번째 곡을 바꾼다. 앱 플레이어가 그 곡을 틀고 있었으면 새 곡으로. */
+    fun choose(trackIndex: Int, picked: Track) {
+        val old = tracks.getOrNull(trackIndex) ?: return
+        val currentVid = ids.getOrNull(nowPlaying)
+        val wasPlaying = old.videoId != null && old.videoId == currentVid
+        tracks = tracks.mapIndexed { i, t -> if (i == trackIndex) picked.copy(query = old.query, note = "") else t }
+        closeChoices()
+        val newIndex = tracks.take(trackIndex).count { it.videoId != null }
+        refreshPlayer(currentVid, restartCurrent = wasPlaying, restartAt = newIndex)
+        message = "‘${picked.title}’(으)로 바꿨어요"
     }
 
     /** 앱 안 플레이어로 [playableIndex] 번째 곡부터 재생. */

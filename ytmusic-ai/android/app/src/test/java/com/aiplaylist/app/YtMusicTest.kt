@@ -2,10 +2,12 @@ package com.aiplaylist.app
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.security.MessageDigest
+import java.util.Locale
 
 class YtMusicTest {
     private fun item(
@@ -97,12 +99,82 @@ class YtMusicTest {
         }
         val t = YtMusic(http).find(SongItem("성시경 - 거리에서"))
         assertEquals("LLLLLLLLLLL", t.videoId)
-        assertEquals("음원이 없어 영상으로 찾음", t.note)
+        assertEquals("영상", YtMusic.kind(t))
         val searchCall = http.calls.first { it.first.contains("/search") }
         assertEquals("VD123", searchCall.second["X-Goog-Visitor-Id"])
         val ctx = JSONObject(searchCall.third!!).getJSONObject("context").getJSONObject("client")
         assertEquals("WEB_REMIX", ctx.getString("clientName"))
+        // 나라는 고정하지 않는다: YouTube 가 접속 위치로 정해야 그 나라에서 막힌 곡이 걸러진다
+        assertFalse(ctx.has("gl"))
+        assertEquals(Locale.getDefault().language.ifEmpty { "ko" }, ctx.getString("hl"))
+    }
+
+    private fun searchHttp(songs: List<String>, videos: List<String>) = FakeHttp { method, url, _, body ->
+        when {
+            method == "GET" -> HttpResponse(200, "", null)
+            url.contains("/search") && body!!.contains(YtMusic.SONGS) -> HttpResponse(200, response(*songs.toTypedArray()).toString(), null)
+            else -> HttpResponse(200, response(*videos.toTypedArray()).toString(), null)
+        }
+    }
+
+    @Test
+    fun neverPicksKaraokeEvenWhenItIsListedAsASong() {
+        // 실제로 겪은 경우: 노래방(TJ) 반주가 골라져 원곡 대신 나왔다
+        val http = searchHttp(
+            songs = listOf(item("TTTTTTTTTTT", "[TJ노래방 / MR Live] 밤편지 - IU", listOf("TJ Karaoke", "4:20"))),
+            videos = listOf(
+                item("KKKKKKKKKKK", "[TJ노래방] 밤편지 - 아이유(IU) / TJ Karaoke", listOf("TJ KARAOKE", "4:20"), "MUSIC_VIDEO_TYPE_UGC"),
+                item("SSSSSSSSSSS", "아이유(IU) - 밤편지♬ | 2017 SBS 가요대전", listOf("SBS", "4:30"), "MUSIC_VIDEO_TYPE_UGC"),
+                item("LLLLLLLLLLL", "아이유(IU) - 밤편지 [가사/Lyrics]", listOf("웅키", "4:14"), "MUSIC_VIDEO_TYPE_UGC"),
+            ),
+        )
+        val t = YtMusic(http).find(SongItem("아이유 - 밤편지"))
+        assertEquals("LLLLLLLLLLL", t.videoId) // 원곡 소리인 가사 영상 > 무대 영상, 노래방은 제외
+    }
+
+    @Test
+    fun onlyKaraokeFoundMeansNotFoundInsteadOfPlayingIt() {
+        val http = searchHttp(
+            songs = emptyList(),
+            videos = listOf(item("KKKKKKKKKKK", "[금영노래방] 거리에서 - 성시경 / KY Karaoke", listOf("KY", "4:20"), "MUSIC_VIDEO_TYPE_UGC")),
+        )
+        val t = YtMusic(http).find(SongItem("성시경 - 거리에서"))
+        assertNull(t.videoId)
+        assertTrue(t.note.startsWith("원곡을 못 찾음"))
+    }
+
+    @Test
+    fun karaokeWordsInTheQueryAreAllowed() {
+        assertFalse(YtMusic.isUnwanted("아이유 밤편지 MR", "[TJ노래방] 밤편지 MR", "TJ"))
+        assertTrue(YtMusic.isUnwanted("아이유 - 밤편지", "밤편지MR", "누군가")) // 한글 바로 뒤의 MR 도
+        assertFalse(YtMusic.isUnwanted("Mr.Children - Tomorrow never knows", "Tomorrow never knows", "Mr.Children"))
+        assertFalse(YtMusic.isUnwanted("미스터칠드런 - Tomorrow never knows", "Tomorrow never knows", "Mr.Children"))
+    }
+
+    @Test
+    fun locationIsUsedOnlyWhenGiven() {
+        val http = searchHttp(listOf(item("BzYnNdJhZQw", "밤편지", listOf("아이유", "4:13"))), emptyList())
+        YtMusic(http, "ko", "KR").find(SongItem("아이유 - 밤편지"))
+        val ctx = JSONObject(http.calls.first { it.first.contains("/search") }.third!!)
+            .getJSONObject("context").getJSONObject("client")
         assertEquals("KR", ctx.getString("gl"))
+        assertEquals(1, http.calls.count { it.first.contains("/search") }) // 맞는 음원이 있으면 영상 검색은 안 함
+    }
+
+    @Test
+    fun candidatesPutOriginalsFirstAndKaraokeLast() {
+        val http = searchHttp(
+            songs = listOf(item("BzYnNdJhZQw", "밤편지", listOf("아이유", "Palette", "4:13"))),
+            videos = listOf(
+                item("KKKKKKKKKKK", "[TJ노래방 / MR Live] 밤편지 - IU", listOf("TJ Karaoke", "4:20"), "MUSIC_VIDEO_TYPE_UGC"),
+                item("MMMMMMMMMMM", "[MV] IU(아이유) _ Through the Night(밤편지)", listOf("이지금 [IU Official]", "4:54"), "MUSIC_VIDEO_TYPE_OMV"),
+                item("BzYnNdJhZQw", "밤편지", listOf("아이유", "4:13")),
+            ),
+        )
+        val c = YtMusic(http).candidates("아이유 - 밤편지")
+        assertEquals(listOf("MMMMMMMMMMM", "BzYnNdJhZQw", "KKKKKKKKKKK"), c.map { it.videoId })
+        assertEquals(listOf("공식 뮤비", "음원", "영상"), c.map { YtMusic.kind(it) })
+        assertTrue(YtMusic.isUnwanted(c.last()))
     }
 
     @Test

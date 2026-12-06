@@ -63,7 +63,15 @@ class NotLoggedInException : Exception("저장하려면 YouTube Music 로그인�
  * YouTube Music 의 웹 앱이 쓰는 내부 API(InnerTube)를 PC판이 쓰는 ytmusicapi 와 같은 방식으로 부른다.
  * 공식 API 가 아니라서 YouTube 쪽이 바뀌면 고쳐야 할 수 있다.
  */
-class YtMusic(private val http: Http = UrlHttp(), private val hl: String = "ko", private val gl: String = "KR") {
+/**
+ * [hl] 은 결과 표시 언어(휴대폰 언어). [gl] 은 비워 두면 YouTube 가 접속 위치(IP)로 나라를 정한다:
+ * 그래야 지금 있는 나라에서 재생이 막힌 곡이 검색 단계에서 걸러진다.
+ */
+class YtMusic(
+    private val http: Http = UrlHttp(),
+    private val hl: String = Locale.getDefault().language.ifEmpty { "ko" },
+    private val gl: String? = null,
+) {
     companion object {
         const val ORIGIN = "https://music.youtube.com"
         const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
@@ -71,33 +79,73 @@ class YtMusic(private val http: Http = UrlHttp(), private val hl: String = "ko",
         const val SONGS = "EgWKAQIIAWoMEA4QChADEAQQCRAF" // 검색 필터: 노래
         const val VIDEOS = "EgWKAQIQAWoMEA4QChADEAQQCRAF" // 검색 필터: 동영상
         const val QUICK_LIMIT = 50
+        private const val PER_SEARCH = 10
         private val DURATION = Regex("""^\d{1,2}(:\d{2}){1,2}$""")
         private val VIEWS = Regex("""(조회수|views?$|회$|plays?$)""", RegexOption.IGNORE_CASE)
         private val TYPE_LABELS = setOf("노래", "동영상", "에피소드", "song", "video", "episode")
 
-        // 노래방·MR·커버·1시간 반복 등은 피하고 공식 음원/뮤비를 고른다. 입력에 그 낱말이 있으면 감점 안 함.
-        private val BAD = Regex(
-            "노래방|karaoke|\\bMR\\b|\\binst(?:rumental)?\\b|반주|커버|\\bcover\\b|reaction|리액션|" +
-                "\\d+\\s*시간|\\d+\\s*hours?\\b|\\bloop\\b|티저|teaser|sped\\s*up|slowed|\\b8d\\b|강좌|" +
-                "tutorial|lesson|악보|piano\\s*ver",
+        // 노래방·MR·커버·1시간 반복 등은 원곡이 아니므로 자동으로는 절대 고르지 않는다.
+        // 영문 약어는 앞뒤가 영문자가 아닐 때만 (한글 바로 뒤의 "MR" 도 잡도록 \b 대신 씀). MR·TJ·KY 는 대문자만.
+        // 입력이 노래방·MR 을 찾는 것이면 [KARAOKE] 전체를, 그 밖의 낱말은 입력에 든 낱말만 봐준다.
+        private val KARAOKE = Regex(
+            """노래방|karaoke|가라오케|カラオケ|(?<![a-z])(?-i:TJ|KY|MR)(?![a-z])|금영|엠알|(?<![a-z])inst(?:rumental)?(?![a-z])|""" +
+                """반주|남자\s*키|여자\s*키|키\s*변경|\d\s*key(?![a-z])|멜로디\s*제거|보컬\s*제거""",
             RegexOption.IGNORE_CASE,
         )
-        private val GOOD = Regex("official|\\bM/?V\\b|뮤직\\s*비디오|\\baudio\\b|topic", RegexOption.IGNORE_CASE)
+        private val NOT_ORIGINAL = Regex(
+            """커버|(?<![a-z])cover(?![a-z])|reaction|리액션|\d+\s*시간|\d+\s*hours?(?![a-z])|(?<![a-z])loop(?![a-z])|""" +
+                """반복\s*재생|티저|teaser|sped\s*up|slowed|nightcore|(?<![a-z0-9])8d(?![a-z])|강좌|tutorial|lesson|악보|""" +
+                """piano\s*ver|피아노\s*(?:버전|커버|연주)""",
+            RegexOption.IGNORE_CASE,
+        )
+        // 라이브·무대·리믹스는 원곡보다 덜 좋지만, 그것밖에 없으면 고른다.
+        private val LESSER = Regex(
+            """(?<![a-z])live(?![a-z])|라이브|가요대전|가요제|가요대축제|뮤직뱅크|인기가요|음악중심|엠카운트다운|""" +
+                """m\s*countdown|불후의|스케치북|직캠|fancam|교차편집|(?<![a-z])stage(?![a-z])|무대|콘서트|concert|remix|리믹스""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val GOOD = Regex("""official|(?<![a-z])M/?V(?![a-z])|뮤직\s*비디오|(?<![a-z])audio(?![a-z])|topic""", RegexOption.IGNORE_CASE)
         private val TOKEN_SPLIT = Regex("""[\s\-–—~/|,()\[\]]+""")
 
-        fun score(query: String, title: String, artist: String, videoType: String): Int {
-            val text = "$title $artist".lowercase()
+        private fun hits(re: Regex, query: String, title: String, artist: String): Boolean {
             val q = query.lowercase()
+            return re.findAll("$title $artist").any { it.value.lowercase() !in q }
+        }
+
+        /** 노래방·MR·커버 같은 원곡이 아닌 영상인지 (입력에 그 낱말이 들어 있으면 아님). */
+        fun isUnwanted(query: String, title: String, artist: String): Boolean =
+            (!KARAOKE.containsMatchIn(query) && KARAOKE.containsMatchIn("$title $artist")) ||
+                hits(NOT_ORIGINAL, query, title, artist)
+
+        fun isUnwanted(t: Track): Boolean = isUnwanted(t.query, t.title, t.artist)
+
+        /** 입력의 낱말(가수·제목)이 결과에 몇 개 들어 있는지. */
+        fun matches(query: String, title: String, artist: String): Int {
+            val text = "$title $artist".lowercase()
+            return TOKEN_SPLIT.split(query.lowercase()).filter { it.length >= 2 }.toSet().count { it in text }
+        }
+
+        fun score(query: String, title: String, artist: String, videoType: String): Int {
             var s = 0
-            if (BAD.findAll(text).any { it.value.lowercase() !in q }) s -= 5
-            if (GOOD.containsMatchIn(text)) s += 2
+            if (isUnwanted(query, title, artist)) s -= 20
+            if (hits(LESSER, query, title, artist)) s -= 3
+            if (GOOD.containsMatchIn("$title $artist")) s += 2
             s += when (videoType) {
-                "MUSIC_VIDEO_TYPE_ATV" -> 3
-                "MUSIC_VIDEO_TYPE_OMV" -> 2
+                "MUSIC_VIDEO_TYPE_ATV" -> 4
+                "MUSIC_VIDEO_TYPE_OMV" -> 3
                 else -> 0
             }
-            val tokens = TOKEN_SPLIT.split(q).filter { it.length >= 2 }.toSet()
-            return s + tokens.count { it in text }
+            return s + matches(query, title, artist)
+        }
+
+        fun score(t: Track): Int = score(t.query, t.title, t.artist, t.videoType)
+
+        /** 목록에 보여 줄 종류: 음원 / 공식 뮤비 / 영상. */
+        fun kind(t: Track): String = when (t.videoType) {
+            "MUSIC_VIDEO_TYPE_ATV" -> "음원"
+            "MUSIC_VIDEO_TYPE_OMV" -> "공식 뮤비"
+            "" -> ""
+            else -> "영상"
         }
 
         /** 검색 응답에서 재생 가능한 곡/영상만 차례대로 꺼낸다. */
@@ -188,6 +236,7 @@ class YtMusic(private val http: Http = UrlHttp(), private val hl: String = "ko",
     }
 
     @Volatile private var visitorData: String? = null
+    private val acceptLanguage = if (gl.isNullOrEmpty()) "$hl,en;q=0.5" else "$hl-$gl,$hl;q=0.9"
 
     private fun clientVersion(): String {
         val f = SimpleDateFormat("yyyyMMdd", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
@@ -195,8 +244,8 @@ class YtMusic(private val http: Http = UrlHttp(), private val hl: String = "ko",
     }
 
     private fun context(): JSONObject {
-        val client = JSONObject().put("clientName", "WEB_REMIX").put("clientVersion", clientVersion())
-            .put("hl", hl).put("gl", gl)
+        val client = JSONObject().put("clientName", "WEB_REMIX").put("clientVersion", clientVersion()).put("hl", hl)
+        gl?.takeIf { it.isNotEmpty() }?.let { client.put("gl", it) }
         visitorData?.takeIf { it.isNotEmpty() }?.let { client.put("visitorData", it) }
         return JSONObject().put("client", client).put("user", JSONObject())
     }
@@ -205,7 +254,7 @@ class YtMusic(private val http: Http = UrlHttp(), private val hl: String = "ko",
         val h = mutableMapOf(
             "User-Agent" to UA,
             "Accept" to "*/*",
-            "Accept-Language" to "$hl-$gl,$hl;q=0.9",
+            "Accept-Language" to acceptLanguage,
             "Content-Type" to "application/json",
             "Origin" to ORIGIN,
             "Referer" to "$ORIGIN/",
@@ -241,25 +290,39 @@ class YtMusic(private val http: Http = UrlHttp(), private val hl: String = "ko",
         return parseSearch(post("search", body, baseHeaders()), query)
     }
 
-    /** 한 곡 찾기: 음원(노래)에서 먼저, 엉뚱하거나 없으면 동영상에서. 링크로 준 곡은 검색하지 않는다. */
+    private fun searchOrNull(query: String, params: String, errors: MutableList<String>): List<Track> = try {
+        search(query, params).take(PER_SEARCH)
+    } catch (e: Exception) {
+        errors += e.message ?: e.javaClass.simpleName
+        emptyList()
+    }
+
+    /**
+     * 한 곡 찾기. 노래방·MR·커버는 자동으로 고르지 않는다 (그것밖에 없으면 '못 찾음' 으로 두고 [candidates] 로 직접 고르게).
+     * 음원(노래)에서 입력과 맞는 곡이 있으면 그것, 아니면 동영상까지 보고 가장 나은 것. 링크로 준 곡은 검색하지 않는다.
+     */
     fun find(item: SongItem): Track {
         item.videoId?.let { return describeVideo(item) }
-        var best: Pair<Int, Track>? = null
-        var lastError = ""
-        for ((params, note) in listOf(SONGS to "", VIDEOS to "음원이 없어 영상으로 찾음")) {
-            val results = try {
-                search(item.query, params).take(5)
-            } catch (e: Exception) {
-                lastError = e.message ?: e.javaClass.simpleName
-                continue
-            }
-            for (t in results) {
-                val s = score(item.query, t.title, t.artist, t.videoType)
-                if (best == null || s > best.first) best = s to t.copy(note = note)
-            }
-            if (best != null && best.first >= 0) break
+        val errors = mutableListOf<String>()
+        val songs = searchOrNull(item.query, SONGS, errors)
+        val bestSong = songs.filterNot { isUnwanted(it) }.maxByOrNull { score(it) }
+        if (bestSong != null && matches(item.query, bestSong.title, bestSong.artist) > 0) return bestSong
+        val videos = searchOrNull(item.query, VIDEOS, errors)
+        val all = songs + videos
+        all.filterNot { isUnwanted(it) }.maxByOrNull { score(it) }?.let { return it }
+        return when {
+            all.isNotEmpty() -> Track(item.query, note = "원곡을 못 찾음 (노래방·커버만 나옴) · ‘고르기’로 직접 고르세요")
+            errors.isNotEmpty() -> Track(item.query, note = "못 찾음 ${errors.last()}")
+            else -> Track(item.query, note = "못 찾음")
         }
-        return best?.second ?: Track(item.query, note = "못 찾음 $lastError".trim())
+    }
+
+    /** ‘바꾸기’ 용 후보: 음원과 영상을 함께, 원곡일 것 같은 순서로. 노래방·커버는 맨 뒤. */
+    fun candidates(query: String): List<Track> {
+        val errors = mutableListOf<String>()
+        val all = (searchOrNull(query, SONGS, errors) + searchOrNull(query, VIDEOS, errors)).distinctBy { it.videoId }
+        if (all.isEmpty() && errors.isNotEmpty()) throw IOException(errors.last())
+        return all.sortedWith(compareBy<Track> { isUnwanted(it) }.thenByDescending { score(it) })
     }
 
     private fun describeVideo(item: SongItem): Track {
@@ -286,7 +349,7 @@ class YtMusic(private val http: Http = UrlHttp(), private val hl: String = "ko",
         val truncated = videoIds.size > QUICK_LIMIT
         try {
             val r = http.request("GET", raw, mapOf(
-                "User-Agent" to UA, "Accept-Language" to "$hl-$gl,$hl;q=0.9", "Cookie" to "SOCS=CAI; CONSENT=YES+",
+                "User-Agent" to UA, "Accept-Language" to acceptLanguage, "Cookie" to "SOCS=CAI; CONSENT=YES+",
             ))
             val loc = r.location ?: ""
             val list = Regex("[?&]list=([A-Za-z0-9_-]+)").find(loc)?.groupValues?.get(1)

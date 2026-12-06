@@ -27,7 +27,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 HERE = Path(__file__).resolve().parent
 AUTH_FILE = HERE / "browser.json"  # 로그인 정보(쿠키). 절대 공유·커밋하지 말 것
 INDEX_HTML = HERE / "index.html"
-LANGUAGE, LOCATION = "ko", "KR"
+LANGUAGE, LOCATION = "ko", ""  # 나라는 비워 둔다: YouTube 가 접속 위치로 정해야 그 나라에서 막힌 곡이 걸러진다
 QUICK_LIMIT = 50  # watch_videos 임시 목록이 받는 최대 곡 수
 MAX_ITEMS = 200
 VIDEO_ID = re.compile(r"^[\w-]{11}$")
@@ -196,25 +196,49 @@ def _from_result(query: str, r: dict) -> Track:
     )
 
 
-# 검색 결과 고르기: 노래방·MR·커버·1시간 반복 같은 것은 피하고, 공식 음원/뮤비를 고른다.
-# 단, 입력에 그 낱말이 들어 있으면(예: "24시간이 모자라", "Mr. Brightside") 감점하지 않는다.
-_BAD = re.compile(r"노래방|karaoke|\bMR\b|\binst(?:rumental)?\b|반주|커버|\bcover\b|reaction|리액션|"
-                  r"\d+\s*시간|\d+\s*hours?\b|\bloop\b|티저|teaser|sped\s*up|slowed|\b8d\b|강좌|"
-                  r"tutorial|lesson|악보|piano\s*ver", re.I)
-_GOOD = re.compile(r"official|\bM/?V\b|뮤직\s*비디오|\baudio\b|topic", re.I)
+# 검색 결과 고르기: 노래방·MR·커버·1시간 반복 같은 원곡이 아닌 것은 자동으로는 절대 고르지 않는다.
+# 영문 약어는 앞뒤가 영문자가 아닐 때만, MR·TJ·KY 는 대문자만. 입력이 노래방·MR 을 찾는 것이면 _KARAOKE 전체를,
+# 그 밖의 낱말은 입력에 든 낱말만 봐준다 (예: "24시간이 모자라", "Mr. Brightside").
+_KARAOKE = re.compile(r"노래방|karaoke|가라오케|カラオケ|(?<![a-z])(?-i:TJ|KY|MR)(?![a-z])|금영|엠알|"
+                      r"(?<![a-z])inst(?:rumental)?(?![a-z])|반주|남자\s*키|여자\s*키|키\s*변경|\d\s*key(?![a-z])|"
+                      r"멜로디\s*제거|보컬\s*제거", re.I)
+_NOT_ORIGINAL = re.compile(r"커버|(?<![a-z])cover(?![a-z])|reaction|리액션|\d+\s*시간|\d+\s*hours?(?![a-z])|"
+                           r"(?<![a-z])loop(?![a-z])|반복\s*재생|티저|teaser|sped\s*up|slowed|nightcore|"
+                           r"(?<![a-z0-9])8d(?![a-z])|강좌|tutorial|lesson|악보|piano\s*ver|피아노\s*(?:버전|커버|연주)", re.I)
+# 라이브·무대·리믹스는 원곡보다 덜 좋지만, 그것밖에 없으면 고른다.
+_LESSER = re.compile(r"(?<![a-z])live(?![a-z])|라이브|가요대전|가요제|가요대축제|뮤직뱅크|인기가요|음악중심|엠카운트다운|"
+                     r"m\s*countdown|불후의|스케치북|직캠|fancam|교차편집|(?<![a-z])stage(?![a-z])|무대|콘서트|concert|"
+                     r"remix|리믹스", re.I)
+_GOOD = re.compile(r"official|(?<![a-z])M/?V(?![a-z])|뮤직\s*비디오|(?<![a-z])audio(?![a-z])|topic", re.I)
+PER_SEARCH = 10
+
+
+def _hits(rx: re.Pattern, query: str, text: str) -> bool:
+    q = query.casefold()
+    return any(m.group(0).casefold() not in q for m in rx.finditer(text))
+
+
+def is_unwanted(query: str, title: str, artist: str) -> bool:
+    """노래방·MR·커버 같은 원곡이 아닌 영상인지."""
+    text = f"{title} {artist}"
+    return bool(not _KARAOKE.search(query) and _KARAOKE.search(text)) or _hits(_NOT_ORIGINAL, query, text)
+
+
+def _matches(query: str, title: str, artist: str) -> int:
+    text = f"{title} {artist}".casefold()
+    tokens = {t for t in re.split(r"[\s\-–—~/|,()\[\]]+", query.casefold()) if len(t) >= 2}
+    return sum(t in text for t in tokens)
 
 
 def score_result(query: str, title: str, artist: str, video_type: str | None) -> int:
-    text = f"{title} {artist}".casefold()
-    q = query.casefold()
-    score = 0
-    if any(m.group(0).casefold() not in q for m in _BAD.finditer(text)):
-        score -= 5
+    text = f"{title} {artist}"
+    score = -20 if is_unwanted(query, title, artist) else 0
+    if _hits(_LESSER, query, text):
+        score -= 3
     if _GOOD.search(text):
         score += 2
-    score += {"MUSIC_VIDEO_TYPE_ATV": 3, "MUSIC_VIDEO_TYPE_OMV": 2}.get(video_type or "", 0)
-    tokens = {t for t in re.split(r"[\s\-–—~/|,()\[\]]+", q) if len(t) >= 2}
-    return score + sum(t in text for t in tokens)
+    score += {"MUSIC_VIDEO_TYPE_ATV": 4, "MUSIC_VIDEO_TYPE_OMV": 3}.get(video_type or "", 0)
+    return score + _matches(query, title, artist)
 
 
 def find_track(item: Item) -> Track:
@@ -228,26 +252,36 @@ def find_track(item: Item) -> Track:
                          thumb=_thumb((d.get("thumbnail") or {}).get("thumbnails")))
         except Exception:
             return Track(query=item.query, videoId=item.video_id, title=item.video_id)
-    last_error = ""
-    best: tuple[int, Track] | None = None
-    for kind in ("songs", "videos"):  # 음원이 없거나 엉뚱하면 뮤직비디오에서
+    errors: list[str] = []
+
+    def search(kind: str) -> list[tuple[int, Track]]:
         try:
-            results = [r for r in yt.search(item.query, filter=kind, limit=5) if r.get("videoId")][:5]
+            results = [r for r in yt.search(item.query, filter=kind, limit=PER_SEARCH) if r.get("videoId")]
         except Exception as e:  # 한 곡이 실패해도 나머지는 계속
-            last_error = str(e)[:120]
-            continue
-        for r in results:
+            errors.append(str(e)[:120])
+            return []
+        out = []
+        for r in results[:PER_SEARCH]:
             t = _from_result(item.query, r)
-            s = score_result(item.query, t.title, t.artist, r.get("videoType"))
             if kind == "videos":
-                t.note = "음원이 없어 영상으로 찾음"
-            if best is None or s > best[0]:
-                best = (s, t)
-        if best and best[0] >= 0:
-            break
+                t.note = "영상으로 찾음"
+            out.append((score_result(item.query, t.title, t.artist, r.get("videoType")), t))
+        return out
+
+    # 노래방·커버는 고르지 않는다. 음원에서 입력과 맞는 곡이 있으면 그것, 아니면 영상까지 보고 가장 나은 것.
+    songs = search("songs")
+    good = [(s, t) for s, t in songs if not is_unwanted(item.query, t.title, t.artist)]
+    best = max(good, key=lambda x: x[0], default=None)
+    if best and _matches(item.query, best[1].title, best[1].artist) > 0:
+        return best[1]
+    found = songs + search("videos")
+    good = [(s, t) for s, t in found if not is_unwanted(item.query, t.title, t.artist)]
+    best = max(good, key=lambda x: x[0], default=None)
     if best:
         return best[1]
-    return Track(query=item.query, note=f"못 찾음 {last_error}".strip())
+    if found:
+        return Track(query=item.query, note="원곡을 못 찾음 (노래방·커버만 나옴) · 입력을 고쳐 다시 찾아 보세요")
+    return Track(query=item.query, note=f"못 찾음 {errors[-1] if errors else ''}".strip())
 
 
 def search_all(items: list[Item], progress=None) -> list[Track]:

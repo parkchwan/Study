@@ -12,7 +12,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
-import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import org.json.JSONObject
@@ -57,24 +57,39 @@ class MainScreenTest {
         즐감하세요
     """.trimIndent()
 
-    private fun searchJson(query: String): String {
-        val hit = songs[query] ?: return """{"contents":{}}"""
-        val (id, title, artist) = hit
-        val item = """{"musicResponsiveListItemRenderer":{
+    // 동영상 검색에서만 나오는 것: 노래방 반주와 공식 뮤비
+    private val videos = mapOf(
+        "아이유 - 밤편지" to listOf(
+            listOf("KKKKKKKKKKK", "[TJ노래방 / MR Live] 밤편지 - IU", "TJ Karaoke", "MUSIC_VIDEO_TYPE_UGC"),
+            listOf("MMMMMMMMMMM", "[MV] IU(아이유) _ Through the Night(밤편지)", "이지금 [IU Official]", "MUSIC_VIDEO_TYPE_OMV"),
+        ),
+    )
+
+    private fun itemJson(id: String, title: String, artist: String, type: String) = """{"musicResponsiveListItemRenderer":{
             "overlay":{"musicItemThumbnailOverlayRenderer":{"content":{"musicPlayButtonRenderer":{"playNavigationEndpoint":
               {"watchEndpoint":{"videoId":"$id","watchEndpointMusicSupportedConfigs":
-                {"watchEndpointMusicConfig":{"musicVideoType":"MUSIC_VIDEO_TYPE_ATV"}}}}}}}},
+                {"watchEndpointMusicConfig":{"musicVideoType":"$type"}}}}}}}},
             "flexColumns":[
               {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"$title"}]}}},
               {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"$artist"},{"text":" • "},{"text":"3:30"}]}}}]}}"""
-        return """{"contents":{"sectionListRenderer":{"contents":[{"musicShelfRenderer":{"contents":[$item]}}]}}}"""
+
+    private fun searchJson(query: String, params: String): String {
+        val items = if (params == YtMusic.SONGS) {
+            listOfNotNull(songs[query]?.let { (id, title, artist) -> itemJson(id, title, artist, "MUSIC_VIDEO_TYPE_ATV") })
+        } else {
+            videos[query].orEmpty().map { (id, title, artist, type) -> itemJson(id, title, artist, type) }
+        }
+        if (items.isEmpty()) return """{"contents":{}}"""
+        return """{"contents":{"sectionListRenderer":{"contents":[{"musicShelfRenderer":{"contents":[${items.joinToString(",")}]}}]}}}"""
     }
 
     private val fakeHttp = object : Http {
         override fun request(method: String, url: String, headers: Map<String, String>, body: String?) = when {
             url.contains("watch_videos") ->
                 HttpResponse(303, "", "https://www.youtube.com/watch?v=BzYnNdJhZQw&list=TLGGtest123")
-            url.contains("/search") -> HttpResponse(200, searchJson(JSONObject(body!!).getString("query")), null)
+            url.contains("/search") -> JSONObject(body!!).let {
+                HttpResponse(200, searchJson(it.getString("query"), it.getString("params")), null)
+            }
             else -> HttpResponse(200, "", null)
         }
     }
@@ -137,9 +152,34 @@ class MainScreenTest {
     }
 
     @Test
+    fun swapShowsCandidatesAndReplacesTheSong() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            compose.onNode(hasSetTextAction()).performTextReplacement("아이유 - 밤편지\n성시경 - 거리에서")
+            compose.onNodeWithText("찾기 ▶").performClick()
+            waitForText("거리에서")
+            compose.onNodeWithTag("list").performScrollToNode(hasText("밤편지"))
+            compose.onNodeWithText("음원 · 아이유", substring = true).assertExists()
+            compose.onAllNodesWithText("바꾸기")[0].performClick()
+            waitForText("[MV] IU(아이유) _ Through the Night(밤편지)")
+            compose.onNodeWithTag("list").performScrollToNode(hasText("닫기"))
+            compose.onNodeWithText("노래방·MR·커버일 수 있어요").assertExists() // 노래방은 맨 아래에 표시
+            compose.onNodeWithText("지금 고른 곡").assertExists()
+            scenario.screenshot("3-choices")
+
+            compose.onNodeWithTag("list").performScrollToNode(hasText("[MV] IU(아이유) _ Through the Night(밤편지)"))
+            compose.onNodeWithText("[MV] IU(아이유) _ Through the Night(밤편지)").performClick()
+            compose.waitUntil(5_000) { compose.onAllNodesWithText("닫기").fetchSemanticsNodes().isEmpty() }
+            compose.onNodeWithTag("list").performScrollToNode(hasText("[MV] IU(아이유) _ Through the Night(밤편지)"))
+            compose.onNodeWithText("공식 뮤비 · 이지금 [IU Official]", substring = true).assertExists()
+            compose.onNodeWithText("입력: 아이유 - 밤편지").assertExists() // 입력 줄은 그대로
+            compose.onNodeWithText("2곡", substring = true).assertExists()
+        }
+    }
+
+    @Test
     fun pasteRemoveAndSaveAsksForLoginOnlyWhenPressed() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            compose.onNode(hasSetTextAction()).performTextInput("아이유 - 밤편지\n성시경 - 거리에서")
+            compose.onNode(hasSetTextAction()).performTextReplacement("아이유 - 밤편지\n성시경 - 거리에서")
             compose.onNodeWithText("찾기 ▶").performClick()
             waitForText("거리에서")
             // 저장은 누르기 전에는 아무 일도 없다
@@ -148,7 +188,7 @@ class MainScreenTest {
             compose.onNodeWithTag("list").performScrollToNode(hasText("거리에서"))
             compose.onAllNodesWithText("✕")[0].performClick() // 첫 곡 빼기
             compose.waitUntil(5_000) { compose.onAllNodesWithText("밤편지").fetchSemanticsNodes().isEmpty() }
-            compose.onNodeWithText("1곡", substring = true).assertExists()
+            compose.onNodeWithText("1곡  ·", substring = true).assertExists()
 
             compose.onNodeWithTag("list").performScrollToNode(hasText("내 재생목록으로 저장…"))
             compose.onNodeWithText("내 재생목록으로 저장…").performClick()
