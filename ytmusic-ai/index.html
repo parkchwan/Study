@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI 추천곡 바로 재생</title>
+<style>
+  :root { --bg:#0e0e10; --panel:#18181b; --line:#2a2a30; --text:#f2f2f4; --muted:#9b9ba5;
+          --accent:#ff3d3d; --accent-ink:#fff; --ok:#3ecf8e; --warn:#f5a524; }
+  * { box-sizing:border-box }
+  body { margin:0; background:var(--bg); color:var(--text);
+         font:15px/1.55 system-ui,-apple-system,"Malgun Gothic","Apple SD Gothic Neo",sans-serif }
+  main { max-width:1120px; margin:0 auto; padding:24px 16px 64px }
+  h1 { font-size:21px; margin:0 0 4px; letter-spacing:-.01em }
+  .sub { color:var(--muted); margin:0 0 16px; font-size:13.5px }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:14px }
+  textarea { width:100%; min-height:160px; resize:vertical; background:#0b0b0d; color:var(--text);
+             border:1px solid var(--line); border-radius:10px; padding:12px; font:inherit }
+  textarea:focus, input:focus { outline:2px solid #5a5a66; outline-offset:1px }
+  input[type=text] { flex:1; min-width:0; background:#0b0b0d; color:var(--text); border:1px solid var(--line);
+                     border-radius:10px; padding:9px 11px; font:inherit }
+  button { font:inherit; border:1px solid var(--line); background:#24242a; color:var(--text);
+           border-radius:10px; padding:9px 14px; cursor:pointer; white-space:nowrap }
+  button:hover { background:#2e2e35 }
+  button:disabled { opacity:.5; cursor:default }
+  button.primary { background:var(--accent); border-color:var(--accent); color:var(--accent-ink); font-weight:600 }
+  button.primary:hover { filter:brightness(1.08) }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:10px }
+  #status { color:var(--muted); font-size:13.5px }
+  #status.err { color:var(--warn) }
+  details { margin-bottom:12px; color:var(--muted); font-size:13.5px }
+  summary { cursor:pointer }
+  pre { white-space:pre-wrap; background:#0b0b0d; border:1px solid var(--line); border-radius:10px;
+        padding:10px 12px; color:var(--text); margin:8px 0 6px }
+  .grid { display:grid; grid-template-columns:minmax(0,1.35fr) minmax(0,1fr); gap:16px; margin-top:18px }
+  @media (max-width:840px) { .grid { grid-template-columns:1fr } }
+  .player { aspect-ratio:16/9; background:#000; border-radius:12px; overflow:hidden }
+  .player > * { width:100%; height:100% }
+  h2 { font-size:14px; margin:0 0 8px; color:var(--muted); font-weight:600 }
+  .hint { color:var(--muted); font-size:12.5px; margin:6px 0 0 }
+  .save-done a { color:var(--ok) }
+  .listhead { display:flex; justify-content:space-between; align-items:baseline; gap:8px; margin-bottom:6px }
+  ol.tracks { list-style:none; margin:0; padding:0; max-height:560px; overflow:auto }
+  li.t { display:flex; gap:10px; align-items:center; padding:7px 6px; border-radius:10px; cursor:pointer }
+  li.t:hover { background:#202026 }
+  li.t.now { background:#2a1b1d; box-shadow:inset 3px 0 0 var(--accent) }
+  li.t.miss { opacity:.55; cursor:default }
+  li.t img, li.t .noimg { width:46px; height:46px; border-radius:7px; object-fit:cover; flex:none; background:#2a2a30 }
+  .num { width:22px; text-align:right; color:var(--muted); font-size:12px; flex:none }
+  .meta { flex:1; min-width:0 }
+  .title, .small { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+  .small { color:var(--muted); font-size:12.5px }
+  .note { color:var(--warn) }
+  .x { background:none; border:0; color:var(--muted); font-size:17px; padding:4px 8px }
+  .x:hover { color:var(--text); background:#2e2e35 }
+  .sep { height:1px; background:var(--line); margin:14px 0 }
+</style>
+</head>
+<body>
+<main>
+  <h1>AI 추천곡 → 바로 재생</h1>
+  <p class="sub">ChatGPT·Gemini·Claude가 추천한 노래 목록을 그대로 붙여넣으세요. YouTube Music에서 곡을 찾아 <b>순서대로</b> 재생합니다.
+    저장은 <b>원할 때만</b> 버튼으로 합니다.</p>
+
+  <details>
+    <summary>AI에게 이렇게 부탁하면 가장 정확해요</summary>
+    <pre id="prompt">비 오는 밤에 듣기 좋은 노래 20곡 추천해줘.
+한 줄에 한 곡씩 "가수 - 제목" 형식으로만 써줘. 설명은 빼줘.</pre>
+    <button id="copyPrompt">부탁 문장 복사</button>
+  </details>
+
+  <div class="card">
+    <textarea id="input" placeholder="여기에 AI 답변을 통째로 붙여넣기 (인사말·설명이 섞여 있어도 곡만 골라냅니다)&#10;&#10;1. 아이유 - 밤편지&#10;2. 성시경 - 거리에서&#10;3. Queen - Bohemian Rhapsody"></textarea>
+    <div class="row">
+      <button id="go" class="primary">찾아서 재생 ▶</button>
+      <span id="status">Ctrl+Enter 로도 시작돼요</span>
+    </div>
+  </div>
+
+  <section id="result" hidden>
+    <div class="grid">
+      <div>
+        <div class="player"><div id="player"></div></div>
+        <div class="row">
+          <button id="prev">⏮ 이전</button>
+          <button id="next">다음 ⏭</button>
+          <span class="small">이 화면에서 바로 재생 중 · 일부 곡은 저작권자 설정으로 여기서는 안 나와 건너뜁니다</span>
+        </div>
+
+        <div class="sep"></div>
+        <h2>YouTube Music 앱·웹에서 이어 듣기 (저장 안 됨)</h2>
+        <div class="row" style="margin-top:0">
+          <button id="openMusic" class="primary">YouTube Music에서 재생</button>
+          <button id="openYT">YouTube에서 재생</button>
+        </div>
+        <p class="hint">임시 목록이라 내 보관함에 남지 않아요. 최대 50곡.</p>
+
+        <div class="sep"></div>
+        <h2>마음에 들면 저장 (선택)</h2>
+        <div class="row" style="margin-top:0">
+          <input id="plTitle" type="text" maxlength="150" aria-label="재생목록 제목">
+          <button id="save">내 재생목록으로 저장</button>
+        </div>
+        <p id="saveMsg" class="hint"></p>
+      </div>
+
+      <div>
+        <div class="listhead">
+          <b id="count"></b>
+          <span class="small">곡을 누르면 그 곡부터 · ✕ 로 빼기</span>
+        </div>
+        <ol id="tracks" class="tracks"></ol>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = s => document.querySelector(s);
+const HEADERS = { 'Content-Type': 'application/json', 'X-YTM-AI': '1' };
+let tracks = [], player = null, ytReady = false, playerReady = false, pending = null, loggedIn = false;
+
+async function api(path, body) {
+  const r = await fetch(path, { method: 'POST', headers: HEADERS, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({ error: '앱 응답을 읽지 못했어요' }));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+function status(msg, err = false) { const s = $('#status'); s.textContent = msg; s.className = err ? 'err' : ''; }
+const playable = () => tracks.filter(t => t.videoId);
+const ids = () => playable().map(t => t.videoId);
+
+fetch('/api/status').then(r => r.json()).then(s => {
+  loggedIn = s.loggedIn;
+  $('#plTitle').value = s.defaultTitle;
+  if (!loggedIn) $('#saveMsg').textContent = '저장 기능은 처음 한 번 login.bat 으로 로그인해야 쓸 수 있어요 (README 참고).';
+}).catch(() => {});
+
+// ── 화면 안 플레이어 (YouTube IFrame API) ──
+window.onYouTubeIframeAPIReady = () => { ytReady = true; if (pending) play(pending.index, pending.seconds); };
+const tag = document.createElement('script'); tag.src = 'https://www.youtube.com/iframe_api'; document.head.append(tag);
+
+function play(index = 0, seconds = 0) {
+  const list = ids();
+  if (!list.length) return;
+  pending = { list, index: Math.max(0, Math.min(index, list.length - 1)), seconds };
+  if (!ytReady) return;
+  if (!player) {
+    player = new YT.Player('player', {
+      width: '100%', height: '100%',
+      playerVars: { autoplay: 1, playsinline: 1, rel: 0 },
+      events: {
+        onReady: () => { playerReady = true; flush(); },
+        onStateChange: highlight,
+        onError: onPlayerError,
+      },
+    });
+  } else if (playerReady) flush();
+}
+function flush() {
+  if (!pending) return;
+  const p = pending; pending = null;
+  player.loadPlaylist(p.list, p.index, p.seconds);
+}
+const curIndex = () => { try { return player.getPlaylistIndex(); } catch { return -1; } };
+
+function highlight() {
+  const i = curIndex();
+  document.querySelectorAll('#tracks li[data-pi]').forEach(li => {
+    const on = +li.dataset.pi === i;
+    if (on && !li.classList.contains('now')) li.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    li.classList.toggle('now', on);
+  });
+}
+function onPlayerError() {
+  const li = document.querySelector(`#tracks li[data-pi="${curIndex()}"] .small`);
+  if (li) { li.textContent = '이 화면에서는 재생이 막힌 곡 — 건너뜀 (YouTube Music에서는 나와요)'; li.classList.add('note'); }
+  setTimeout(() => player.nextVideo(), 700);
+}
+$('#prev').onclick = () => player && player.previousVideo();
+$('#next').onclick = () => player && player.nextVideo();
+
+// ── 목록 ──
+function render() {
+  const ol = $('#tracks'); ol.replaceChildren();
+  let pi = 0;
+  tracks.forEach((t, k) => {
+    const li = document.createElement('li'); li.className = 't' + (t.videoId ? '' : ' miss');
+    const num = document.createElement('span'); num.className = 'num'; num.textContent = k + 1;
+    let pic;
+    if (t.thumb) { pic = document.createElement('img'); pic.src = t.thumb; pic.alt = ''; pic.loading = 'lazy'; pic.referrerPolicy = 'no-referrer'; }
+    else { pic = document.createElement('div'); pic.className = 'noimg'; }
+    const meta = document.createElement('div'); meta.className = 'meta';
+    const title = document.createElement('div'); title.className = 'title';
+    title.textContent = t.videoId ? t.title : t.query;
+    const sub = document.createElement('div'); sub.className = 'small';
+    sub.textContent = t.videoId ? [t.artist, t.album, t.duration].filter(Boolean).join(' · ') : (t.note || '못 찾음');
+    if (t.note) sub.classList.add('note');
+    const q = document.createElement('div'); q.className = 'small'; q.textContent = '입력: ' + t.query;
+    meta.append(title, sub, q);
+    if (t.videoId) {
+      if (t.note) sub.textContent += ' · ' + t.note;
+      li.dataset.pi = pi++;
+      li.onclick = () => play(+li.dataset.pi);
+      li.title = '여기부터 재생';
+    }
+    const x = document.createElement('button'); x.className = 'x'; x.textContent = '✕'; x.title = '목록에서 빼기';
+    x.onclick = e => { e.stopPropagation(); removeAt(k); };
+    li.append(num, pic, meta, x);
+    ol.append(li);
+  });
+  const miss = tracks.length - playable().length;
+  $('#count').textContent = `${playable().length}곡` + (miss ? ` · 못 찾음 ${miss}` : '');
+  highlight();
+}
+function removeAt(k) {
+  const before = ids(), cur = curIndex(), curVid = before[cur];
+  const removed = tracks.splice(k, 1)[0];
+  render();
+  if (!removed.videoId || !playerReady || cur < 0) return;
+  const after = ids();
+  if (!after.length) { player.stopVideo(); return; }
+  if (removed.videoId === curVid) play(Math.min(cur, after.length - 1));
+  else play(after.indexOf(curVid), player.getCurrentTime() || 0);
+}
+
+// ── 찾기 ──
+async function go() {
+  const text = $('#input').value.trim();
+  if (!text) { $('#input').focus(); return; }
+  $('#go').disabled = true; status('YouTube Music에서 찾는 중… (20곡에 10초 정도)');
+  try {
+    const r = await api('/api/search', { text });
+    tracks = r.tracks;
+    $('#result').hidden = false;
+    $('#saveMsg').classList.remove('save-done');
+    if (loggedIn) $('#saveMsg').textContent = '';
+    render();
+    const miss = tracks.length - playable().length;
+    status(`${playable().length}곡 찾음` + (miss ? ` (${miss}곡은 못 찾음)` : '') + ' — 재생을 시작합니다');
+    play(0);
+  } catch (e) { status('오류: ' + e.message, true); }
+  finally { $('#go').disabled = false; }
+}
+$('#go').onclick = go;
+$('#input').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) go(); });
+
+// ── 저장 없이 YouTube Music / YouTube 로 열기 ──
+async function openQuick(where) {
+  const list = ids(); if (!list.length) return;
+  const w = window.open('', '_blank');  // 팝업 차단을 피하려고 먼저 연다
+  try {
+    const r = await api('/api/quick', { ids: list });
+    const url = (where === 'music' && r.music) || r.youtube;
+    if (w) w.location.href = url; else location.href = url;
+    const notes = [];
+    if (where === 'music' && !r.music) notes.push('YouTube Music용 링크를 못 만들어 YouTube로 열었어요');
+    if (r.truncated) notes.push('바로 재생은 처음 50곡까지만 돼요. 전부 들으려면 저장하세요');
+    if (notes.length) status(notes.join(' · '), true);
+  } catch (e) { if (w) w.close(); status('오류: ' + e.message, true); }
+}
+$('#openMusic').onclick = () => openQuick('music');
+$('#openYT').onclick = () => openQuick('youtube');
+
+// ── 원할 때만: 재생목록으로 저장 ──
+$('#save').onclick = async () => {
+  const list = ids(); if (!list.length) return;
+  const msg = $('#saveMsg'); msg.classList.remove('save-done');
+  $('#save').disabled = true; msg.textContent = '저장하는 중…';
+  try {
+    const r = await api('/api/save', { ids: list, title: $('#plTitle').value });
+    msg.replaceChildren(`저장했어요 (${r.count}곡, 비공개): `);
+    const a = document.createElement('a'); a.href = r.url; a.target = '_blank'; a.textContent = r.title + ' 열기';
+    msg.append(a, ' — 휴대폰 YouTube Music 보관함에도 바로 보여요.');
+    msg.classList.add('save-done');
+  } catch (e) { msg.textContent = '저장 실패: ' + e.message; }
+  finally { $('#save').disabled = false; }
+};
+
+$('#copyPrompt').onclick = async () => {
+  try { await navigator.clipboard.writeText($('#prompt').textContent); $('#copyPrompt').textContent = '복사했어요 ✓'; }
+  catch { $('#copyPrompt').textContent = '직접 드래그해서 복사하세요'; }
+};
+</script>
+</body>
+</html>
