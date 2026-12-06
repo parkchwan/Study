@@ -22,7 +22,12 @@ data class Track(
     val thumb: String = "",
     val videoType: String = "",
     val note: String = "",
+    /** AI 가 원곡으로 확인했으면 "확인", 웹 검색으로 찾았으면 "웹". */
+    val ai: String = "",
 )
+
+/** 한 곡을 찾은 결과: 고른 곡과, AI 가 다시 볼 후보들. */
+data class Lookup(val track: Track, val candidates: List<Track>)
 
 /** 저장 없이 순서대로 재생되는 임시 목록. [musicUrl] 은 YouTube Music, [youtubeUrl] 은 YouTube 용. */
 data class QuickList(val musicUrl: String?, val youtubeUrl: String, val count: Int, val truncated: Boolean)
@@ -305,24 +310,62 @@ class YtMusic(
         item.videoId?.let { return describeVideo(item) }
         val errors = mutableListOf<String>()
         val songs = searchOrNull(item.query, SONGS, errors)
-        val bestSong = songs.filterNot { isUnwanted(it) }.maxByOrNull { score(it) }
-        if (bestSong != null && matches(item.query, bestSong.title, bestSong.artist) > 0) return bestSong
+        matchingSong(item.query, songs)?.let { return it }
+        return choose(item.query, songs, searchOrNull(item.query, VIDEOS, errors), errors)
+    }
+
+    /** AI 확인용: 음원·영상을 모두 찾아 후보까지 돌려준다 (후보는 원곡일 것 같은 순서, 최대 12개). */
+    fun lookup(item: SongItem): Lookup {
+        item.videoId?.let { return Lookup(describeVideo(item), emptyList()) }
+        val errors = mutableListOf<String>()
+        val songs = searchOrNull(item.query, SONGS, errors)
         val videos = searchOrNull(item.query, VIDEOS, errors)
+        return Lookup(choose(item.query, songs, videos, errors), rank(songs + videos).take(12))
+    }
+
+    private fun matchingSong(query: String, songs: List<Track>): Track? =
+        songs.filterNot { isUnwanted(it) }.maxByOrNull { score(it) }?.takeIf { matches(query, it.title, it.artist) > 0 }
+
+    private fun choose(query: String, songs: List<Track>, videos: List<Track>, errors: List<String>): Track {
+        matchingSong(query, songs)?.let { return it }
         val all = songs + videos
         all.filterNot { isUnwanted(it) }.maxByOrNull { score(it) }?.let { return it }
         return when {
-            all.isNotEmpty() -> Track(item.query, note = "원곡을 못 찾음 (노래방·커버만 나옴) · ‘고르기’로 직접 고르세요")
-            errors.isNotEmpty() -> Track(item.query, note = "못 찾음 ${errors.last()}")
-            else -> Track(item.query, note = "못 찾음")
+            all.isNotEmpty() -> Track(query, note = "원곡을 못 찾음 (노래방·커버만 나옴) · ‘고르기’로 직접 고르세요")
+            errors.isNotEmpty() -> Track(query, note = "못 찾음 ${errors.last()}")
+            else -> Track(query, note = "못 찾음")
         }
     }
+
+    private fun rank(all: List<Track>): List<Track> =
+        all.distinctBy { it.videoId }.sortedWith(compareBy<Track> { isUnwanted(it) }.thenByDescending { score(it) })
 
     /** ‘바꾸기’ 용 후보: 음원과 영상을 함께, 원곡일 것 같은 순서로. 노래방·커버는 맨 뒤. */
     fun candidates(query: String): List<Track> {
         val errors = mutableListOf<String>()
-        val all = (searchOrNull(query, SONGS, errors) + searchOrNull(query, VIDEOS, errors)).distinctBy { it.videoId }
+        val all = searchOrNull(query, SONGS, errors) + searchOrNull(query, VIDEOS, errors)
         if (all.isEmpty() && errors.isNotEmpty()) throw IOException(errors.last())
-        return all.sortedWith(compareBy<Track> { isUnwanted(it) }.thenByDescending { score(it) })
+        return rank(all)
+    }
+
+    /**
+     * AI 가 웹에서 찾아 온 영상이 실제로 있는지 YouTube 에 물어본다 (oEmbed).
+     * 없는 영상·비공개면 null, 확인할 수 없으면(네트워크) AI 가 준 정보 그대로.
+     */
+    fun verify(query: String, hit: WebHit): Track? {
+        val thumb = "https://i.ytimg.com/vi/${hit.videoId}/mqdefault.jpg"
+        val fallback = Track(query, hit.videoId, hit.title.ifBlank { query }, hit.channel, thumb = thumb, ai = "웹")
+        val r = try {
+            val url = "https://www.youtube.com/oembed?format=json&url=" +
+                URLEncoder.encode("https://www.youtube.com/watch?v=${hit.videoId}", "UTF-8")
+            http.request("GET", url, mapOf("User-Agent" to UA, "Accept-Language" to acceptLanguage))
+        } catch (_: IOException) {
+            return fallback
+        }
+        if (r.code in listOf(400, 401, 403, 404)) return null
+        val j = runCatching { JSONObject(r.body) }.getOrNull() ?: return fallback
+        val t = fallback.copy(title = j.optString("title", fallback.title), artist = j.optString("author_name", hit.channel))
+        return if (isUnwanted(t)) null else t
     }
 
     private fun describeVideo(item: SongItem): Track {

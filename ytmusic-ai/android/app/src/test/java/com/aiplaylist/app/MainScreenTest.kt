@@ -4,7 +4,6 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.compose.ui.test.ExperimentalTestApi
-import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -85,6 +84,8 @@ class MainScreenTest {
 
     private val fakeHttp = object : Http {
         override fun request(method: String, url: String, headers: Map<String, String>, body: String?) = when {
+            url.contains("/oembed") ->
+                HttpResponse(200, """{"title":"[MV] 성시경 - 거리에서","author_name":"성시경 Official"}""", null)
             url.contains("watch_videos") ->
                 HttpResponse(303, "", "https://www.youtube.com/watch?v=BzYnNdJhZQw&list=TLGGtest123")
             url.contains("/search") -> JSONObject(body!!).let {
@@ -104,6 +105,7 @@ class MainScreenTest {
     @After
     fun tearDown() {
         AppViewModel.httpForTests = null
+        AppViewModel.aiForTests = null
     }
 
     /** 화면 사진 (확인용, 실패해도 테스트는 계속). */
@@ -120,8 +122,12 @@ class MainScreenTest {
         }.onFailure { println("screenshot $name failed: $it") }
     }
 
-    private fun waitForText(text: String) =
-        compose.waitUntil(10_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+    /** 아래쪽 알림(스낵바)이 버튼을 가리지 않게 사라질 때까지 기다린다. */
+    private fun waitForSnackbarGone() =
+        compose.waitUntil(15_000) { compose.onAllNodesWithText("찾았어요", substring = true).fetchSemanticsNodes().isEmpty() }
+
+    private fun waitForText(text: String, substring: Boolean = false) =
+        compose.waitUntil(10_000) { compose.onAllNodesWithText(text, substring = substring).fetchSemanticsNodes().isNotEmpty() }
 
     @Test
     fun shareFromAiAppFindsSongsInOrderAndOpensYouTubeMusic() {
@@ -154,9 +160,10 @@ class MainScreenTest {
     @Test
     fun swapShowsCandidatesAndReplacesTheSong() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            compose.onNode(hasSetTextAction()).performTextReplacement("아이유 - 밤편지\n성시경 - 거리에서")
+            compose.onNodeWithTag("input").performTextReplacement("아이유 - 밤편지\n성시경 - 거리에서")
             compose.onNodeWithText("찾기 ▶").performClick()
             waitForText("거리에서")
+            waitForSnackbarGone()
             compose.onNodeWithTag("list").performScrollToNode(hasText("밤편지"))
             compose.onNodeWithText("음원 · 아이유", substring = true).assertExists()
             compose.onAllNodesWithText("바꾸기")[0].performClick()
@@ -179,9 +186,10 @@ class MainScreenTest {
     @Test
     fun pasteRemoveAndSaveAsksForLoginOnlyWhenPressed() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            compose.onNode(hasSetTextAction()).performTextReplacement("아이유 - 밤편지\n성시경 - 거리에서")
+            compose.onNodeWithTag("input").performTextReplacement("아이유 - 밤편지\n성시경 - 거리에서")
             compose.onNodeWithText("찾기 ▶").performClick()
             waitForText("거리에서")
+            waitForSnackbarGone()
             // 저장은 누르기 전에는 아무 일도 없다
             scenario.onActivity { assertEquals(null, shadowOf(it).nextStartedActivity) }
 
@@ -202,6 +210,53 @@ class MainScreenTest {
                 started != null
             }
             assertEquals(LoginActivity::class.java.name, started!!.component?.className)
+        }
+    }
+
+    /** 가짜 AI: 목록을 만들고, 밤편지는 공식 뮤비를 원곡으로, 거리에서는 후보에 원곡이 없다고 하고 웹에서 찾는다. */
+    private class FakeAi : SongAi {
+        val asked = mutableListOf<List<AiSong>>()
+        override fun makeList(request: String) = listOf("아이유 - 밤편지", "성시경 - 거리에서", "없는가수 - 없는노래")
+        override fun pickOriginals(songs: List<AiSong>): Map<Int, Int> {
+            asked += songs
+            return songs.mapIndexed { i, s ->
+                i to (if (s.query == "아이유 - 밤편지") s.candidates.indexOfFirst { it.videoId == "MMMMMMMMMMM" } else -1)
+            }.toMap()
+        }
+        override fun findOnWeb(query: String) =
+            if (query == "성시경 - 거리에서") WebHit("WWWWWWWWWWW", "거리에서", "성시경") else null
+    }
+
+    @Test
+    fun aiMakesTheListAndChecksOriginals() {
+        val fake = FakeAi()
+        AppViewModel.aiForTests = fake
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            compose.onNodeWithTag("aiRequest").performTextReplacement("비 오는 밤 노래 3곡")
+            compose.onNodeWithText("AI로 목록 만들고 찾기 ▶").performClick()
+            waitForText("AI ✓ 웹에서 찾음", substring = true)
+            scenario.screenshot("4-ai")
+            // 앱 혼자서는 음원(ATV)을 골랐겠지만 AI 가 공식 뮤비를 원곡으로 골랐다
+            compose.onNodeWithTag("list").performScrollToNode(hasText("[MV] IU(아이유) _ Through the Night(밤편지)"))
+            compose.onNodeWithText("AI ✓ 공식 뮤비", substring = true).assertExists()
+            // 후보에 원곡이 없던 곡은 AI 가 웹에서 찾아 YouTube 에서 확인한 제목으로
+            compose.onNodeWithTag("list").performScrollToNode(hasText("[MV] 성시경 - 거리에서"))
+            compose.onNodeWithText("AI ✓ 웹에서 찾음 · 성시경 Official", substring = true).assertExists()
+            compose.onNodeWithTag("list").performScrollToNode(hasText("원곡을 못 찾음 (AI 확인)", substring = true))
+            // AI 에게는 노래방까지 포함한 후보가 갔다
+            val bam = fake.asked.flatten().first { it.query == "아이유 - 밤편지" }
+            assertEquals(true, bam.candidates.any { it.videoId == "KKKKKKKKKKK" })
+            compose.onNodeWithText("2곡 · 못 찾음 1", substring = true).assertExists()
+        }
+    }
+
+    @Test
+    fun aiWithoutKeyOpensSettings() {
+        ActivityScenario.launch(MainActivity::class.java).use {
+            compose.onNodeWithTag("aiRequest").performTextReplacement("신나는 노래")
+            compose.onNodeWithText("AI로 목록 만들기 (API 키 필요)").performClick()
+            waitForText("AI 설정 (Claude)")
+            compose.onNodeWithTag("aiKey").assertExists()
         }
     }
 }

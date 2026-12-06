@@ -22,8 +22,8 @@ android {
         applicationId = "com.aiplaylist.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
     }
 
     signingConfigs {
@@ -77,6 +77,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("io.coil-kt:coil-compose:2.7.0")
+    implementation("com.anthropic:anthropic-java:3.16.0") // Claude API (AI 목록 만들기·원곡 확인)
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.18.1")
@@ -85,4 +86,5 @@ dependencies {
     testImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
     testImplementation("org.json:json:20250517") // Android 의 org.json 은 JVM 테스트에서 비어 있어서
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0") // 가짜 Claude API 서버
 }

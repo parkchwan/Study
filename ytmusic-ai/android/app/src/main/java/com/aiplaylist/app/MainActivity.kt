@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -38,6 +39,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -64,6 +66,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -127,9 +130,11 @@ fun MainScreen(vm: AppViewModel) {
             vm.message = null
         }
     }
+    val listState = rememberLazyListState()
     LaunchedEffect(vm.searchDone) { // 화면을 돌려도 다시 열리지 않도록 한 번만
         if (vm.searchDone > vm.autoPlayHandled) {
             vm.autoPlayHandled = vm.searchDone
+            if (vm.tracks.isNotEmpty()) listState.animateScrollToItem(if (vm.showAiSettings) 2 else 1) // 결과가 보이게
             if (vm.autoPlay && vm.playable.isNotEmpty()) vm.quickPlay(ctx, Target.MUSIC)
         }
     }
@@ -142,6 +147,13 @@ fun MainScreen(vm: AppViewModel) {
                     Box {
                         TextButton(onClick = { menu = true }) { Text("⋮", style = MaterialTheme.typography.titleLarge) }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("AI 설정 (Claude API 키)") },
+                                onClick = {
+                                    menu = false
+                                    vm.showAiSettings = true
+                                },
+                            )
                             DropdownMenuItem(
                                 text = { Text(if (vm.loggedIn) "YouTube Music 로그아웃" else "YouTube Music 로그인 (저장용)") },
                                 onClick = {
@@ -167,11 +179,14 @@ fun MainScreen(vm: AppViewModel) {
             }
             LazyColumn(
                 Modifier.weight(1f).testTag("list"),
+                state = listState,
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                if (vm.showAiSettings) item { AiSettingsCard(vm) }
                 item { InputCard(vm) }
-                if (vm.searching) item { SearchProgress(vm.progress) }
+                if (vm.generating) item { Busy("AI가 곡 목록을 만드는 중…") }
+                if (vm.searching) item { SearchProgress(vm.progress, vm.phase) }
                 if (vm.tracks.isNotEmpty() && !vm.searching) {
                     item { Actions(vm, onSave = { title -> vm.save(title) { launchLogin() } }) }
                     item {
@@ -211,15 +226,30 @@ internal fun InputCard(vm: AppViewModel) {
     val focus = LocalFocusManager.current
     Card {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("AI에게 추천받기", style = MaterialTheme.typography.titleSmall)
+            OutlinedTextField(
+                value = vm.aiRequest,
+                onValueChange = { vm.aiRequest = it },
+                modifier = Modifier.fillMaxWidth().testTag("aiRequest"),
+                minLines = 1,
+                maxLines = 3,
+                placeholder = { Text("예: 비 오는 밤에 듣기 좋은 발라드 20곡") },
+            )
+            Button(
+                onClick = { focus.clearFocus(); vm.generate() },
+                enabled = !vm.generating && !vm.searching && vm.aiRequest.isNotBlank(),
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(if (vm.hasAi) "AI로 목록 만들고 찾기 ▶" else "AI로 목록 만들기 (API 키 필요)") }
+            Spacer(Modifier.height(4.dp))
             Text(
-                "ChatGPT·Gemini·Claude 앱에서 답변을 ‘공유’ → 이 앱을 고르면 바로 찾아요. 여기에 붙여넣어도 돼요.",
+                "또는 ChatGPT·Gemini·Claude 앱에서 받은 답변을 ‘공유’ → 이 앱을 고르거나, 여기에 붙여넣으세요.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             OutlinedTextField(
                 value = vm.input,
                 onValueChange = { vm.input = it },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().testTag("input"),
                 minLines = 4,
                 maxLines = 8,
                 placeholder = { Text("1. 아이유 - 밤편지\n2. 성시경 - 거리에서\n3. Queen - Bohemian Rhapsody") },
@@ -232,7 +262,7 @@ internal fun InputCard(vm: AppViewModel) {
                 }) { Text("붙여넣기") }
                 Button(
                     onClick = { focus.clearFocus(); vm.search() }, // 키보드를 닫아 결과가 보이게
-                    enabled = !vm.searching,
+                    enabled = !vm.searching && !vm.generating,
                     modifier = Modifier.weight(1f),
                 ) {
                     Text("찾기 ▶")
@@ -251,14 +281,84 @@ internal fun InputCard(vm: AppViewModel) {
 }
 
 @Composable
-internal fun SearchProgress(progress: Pair<Int, Int>) {
+internal fun SearchProgress(progress: Pair<Int, Int>, phase: String) {
     val (done, total) = progress
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("YouTube Music에서 찾는 중… $done / $total", style = MaterialTheme.typography.bodyMedium)
-        LinearProgressIndicator(
-            progress = { if (total == 0) 0f else done.toFloat() / total },
-            modifier = Modifier.fillMaxWidth(),
-        )
+        if (done < total || phase.isBlank()) {
+            Text("YouTube Music에서 찾는 중… $done / $total", style = MaterialTheme.typography.bodyMedium)
+            LinearProgressIndicator(
+                progress = { if (total == 0) 0f else done.toFloat() / total },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else {
+            Text(phase, style = MaterialTheme.typography.bodyMedium)
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+    }
+}
+
+@Composable
+internal fun Busy(text: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(text, style = MaterialTheme.typography.bodyMedium)
+        LinearProgressIndicator(Modifier.fillMaxWidth())
+    }
+}
+
+/** AI(Claude) 설정: API 키, 모델, 원곡 확인 켜기. 키는 이 휴대폰의 앱 저장소에만 남는다. */
+@Composable
+internal fun AiSettingsCard(vm: AppViewModel) {
+    val focus = LocalFocusManager.current
+    var key by remember { mutableStateOf(vm.aiKey) }
+    var model by remember { mutableStateOf(vm.aiModel) }
+    var verify by remember { mutableStateOf(vm.aiVerify) }
+    Card(Modifier.fillMaxWidth().testTag("aiSettings")) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("AI 설정 (Claude)", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Anthropic API 키가 필요해요: console.anthropic.com 에 가입 → 결제 수단 등록 → API Keys 에서 만든 " +
+                    "‘sk-ant-…’ 키를 붙여넣으세요. 쓴 만큼 요금이 나가요 (Opus 기준 대략 목록 하나에 100~300원, " +
+                    "웹에서 찾아야 하는 곡이 많으면 더). 키는 이 휴대폰의 앱 저장소에만 저장돼요.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+                key, { key = it },
+                label = { Text("API 키 (sk-ant-…)") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth().testTag("aiKey"),
+            )
+            Text("모델", style = MaterialTheme.typography.labelLarge)
+            ClaudeAi.MODELS.forEach { m ->
+                Row(
+                    Modifier.fillMaxWidth().clickable { model = m.id },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected = model == m.id, onClick = { model = m.id })
+                    Text(m.label, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "찾은 곡을 AI로 원곡인지 확인 (후보에 없으면 웹에서 찾기)",
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Switch(checked = verify, onCheckedChange = { verify = it })
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { vm.showAiSettings = false }, modifier = Modifier.weight(1f)) { Text("닫기") }
+                if (vm.aiKey.isNotBlank()) {
+                    TextButton(onClick = { key = ""; vm.saveAiSettings("", model, verify) }, modifier = Modifier.weight(1f)) {
+                        Text("키 지우기")
+                    }
+                }
+                Button(onClick = { focus.clearFocus(); vm.saveAiSettings(key, model, verify) }, modifier = Modifier.weight(1f)) {
+                    Text("저장")
+                }
+            }
+        }
     }
 }
 
@@ -354,7 +454,14 @@ internal fun TrackRow(
                 color = if (found) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
             )
             val sub = if (found) {
-                listOf(YtMusic.kind(track), track.artist, track.album, track.duration).filter { it.isNotBlank() }.joinToString(" · ")
+                listOf(
+                    when (track.ai) {
+                        "확인" -> "AI ✓ " + YtMusic.kind(track)
+                        "웹" -> "AI ✓ 웹에서 찾음"
+                        else -> YtMusic.kind(track)
+                    },
+                    track.artist, track.album, track.duration,
+                ).filter { it.isNotBlank() }.joinToString(" · ")
             } else ""
             if (sub.isNotEmpty()) {
                 Text(sub, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)

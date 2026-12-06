@@ -18,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -39,6 +40,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         /** 화면 테스트에서 가짜 네트워크를 넣는 곳. 앱에서는 비어 있다. */
         @VisibleForTesting
         var httpForTests: Http? = null
+
+        /** 화면 테스트에서 가짜 AI 를 넣는 곳. */
+        @VisibleForTesting
+        var aiForTests: SongAi? = null
+
+        private const val MAX_WEB_LOOKUPS = 30
     }
 
     private val yt = YtMusic(httpForTests ?: UrlHttp())
@@ -67,6 +74,72 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var loggedIn by mutableStateOf(YtMusic.hasLogin(cookie()))
         private set
+
+    // ── AI (Claude) ──
+    var aiKey by mutableStateOf(prefs.getString("aiKey", "") ?: "")
+        private set
+    var aiModel by mutableStateOf(prefs.getString("aiModel", ClaudeAi.DEFAULT_MODEL) ?: ClaudeAi.DEFAULT_MODEL)
+        private set
+    /** 찾은 곡을 AI 로 원곡인지 확인 (못 찾으면 웹에서). */
+    var aiVerify by mutableStateOf(prefs.getBoolean("aiVerify", true))
+        private set
+    var showAiSettings by mutableStateOf(false)
+    var aiRequest by mutableStateOf(prefs.getString("aiRequest", "") ?: "")
+    var generating by mutableStateOf(false)
+        private set
+    /** 검색 중 지금 하는 일 (진행 표시용). */
+    var phase by mutableStateOf("")
+        private set
+    private var aiCache: Pair<String, ClaudeAi>? = null
+
+    val hasAi: Boolean get() = aiForTests != null || aiKey.isNotBlank()
+
+    private fun ai(): SongAi? {
+        aiForTests?.let { return it }
+        if (aiKey.isBlank()) return null
+        val tag = "$aiKey/$aiModel"
+        aiCache?.takeIf { it.first == tag }?.let { return it.second }
+        return try {
+            ClaudeAi(aiKey, aiModel).also { aiCache = tag to it }
+        } catch (e: Throwable) { // AI 쪽 문제로 앱 전체가 멈추지 않도록
+            message = "AI를 준비하지 못했어요: ${e.message ?: e.javaClass.simpleName}"
+            null
+        }
+    }
+
+    fun saveAiSettings(key: String, model: String, verify: Boolean) {
+        aiKey = key.trim()
+        aiModel = model
+        aiVerify = verify
+        prefs.edit {
+            putString("aiKey", aiKey)
+            putString("aiModel", model)
+            putBoolean("aiVerify", verify)
+        }
+        showAiSettings = false
+        message = if (aiKey.isBlank()) "AI 키를 지웠어요" else "AI 설정을 저장했어요"
+    }
+
+    /** AI 에게 곡 목록을 만들게 하고 바로 찾는다. */
+    fun generate(request: String = aiRequest) {
+        if (generating || searching || request.isBlank()) return
+        val ai = ai()
+        if (ai == null) {
+            showAiSettings = true
+            message = "먼저 AI 설정에서 Anthropic API 키를 넣어 주세요"
+            return
+        }
+        aiRequest = request
+        prefs.edit { putString("aiRequest", request) }
+        generating = true
+        viewModelScope.launch {
+            val r = runCatching { withContext(Dispatchers.IO) { ai.makeList(request.trim()) } }
+            generating = false
+            r.onSuccess { lines ->
+                if (lines.isEmpty()) message = "AI가 곡을 고르지 못했어요. 요청을 바꿔 보세요." else search(lines.joinToString("\n"))
+            }.onFailure { message = ClaudeAi.explain(it) }
+        }
+    }
     private var pendingSaveTitle: String? = null
     private var nonce = 0
 
@@ -106,32 +179,85 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         player = null
         nowPlaying = -1
         savedUrl = null
+        val ai = if (aiVerify) ai() else null
+        phase = "YouTube Music에서 찾는 중…"
         viewModelScope.launch {
             val gate = Semaphore(6)
             var done = 0
-            val results = items.map { item ->
+            val lookups = items.map { item ->
                 async(Dispatchers.IO) {
-                    val t = gate.withPermit { yt.find(item) }
+                    val l = gate.withPermit { if (ai != null) yt.lookup(item) else Lookup(yt.find(item), emptyList()) }
                     withContext(Dispatchers.Main) { done++; progress = done to items.size }
-                    t
+                    l
                 }
             }.awaitAll()
+            var results = lookups.map { it.track }
+            var aiNote: String? = null
+            if (ai != null) {
+                val r = runCatching { checkWithAi(ai, items, lookups) }
+                r.onSuccess { results = it }.onFailure { aiNote = "AI 확인을 못 했어요 — ${ClaudeAi.explain(it)}" }
+            }
             val seen = HashSet<String>()
             tracks = results.map { t -> // 서로 다른 줄이 같은 곡으로 찾아지면 한 번만
                 if (t.videoId != null && !seen.add(t.videoId)) t.copy(videoId = null, note = "위에 있는 곡과 같아서 뺌") else t
             }
             searching = false
+            phase = ""
             val found = playable.size
             val miss = tracks.size - found
-            message = when {
+            message = aiNote ?: when {
                 found == 0 && tracks.any { it.note.startsWith("원곡을") } ->
-                    "원곡을 찾지 못했어요 (노래방·커버만 나옴). 곡마다 ‘고르기’로 직접 골라 보세요."
+                    "원곡을 찾지 못했어요. 곡마다 ‘고르기’로 직접 골라 보세요."
                 found == 0 -> "곡을 하나도 찾지 못했어요. 인터넷 연결을 확인하거나 잠시 뒤 다시 해 보세요."
                 miss > 0 -> "${found}곡 찾음 · ${miss}곡은 못 찾았어요 (‘고르기’로 직접 고를 수 있어요)"
+                ai != null -> "${found}곡을 모두 찾았어요 (AI가 원곡 확인)"
                 else -> "${found}곡을 모두 찾았어요"
             }
             searchDone++
         }
+    }
+
+    /**
+     * AI 가 후보 중 원곡을 고른다. 후보에 원곡이 없거나 검색 결과가 없던 곡은 AI 가 웹에서 공식 영상을 찾고,
+     * 그 영상이 실제로 있는지 YouTube 에 확인한다. 그래도 없으면 '원곡을 못 찾음'.
+     */
+    private suspend fun checkWithAi(ai: SongAi, items: List<SongItem>, lookups: List<Lookup>): List<Track> {
+        val results = lookups.map { it.track }.toMutableList()
+        val toCheck = lookups.indices.filter { items[it].videoId == null && lookups[it].candidates.isNotEmpty() }
+        phase = "AI가 원곡인지 확인하는 중… (${toCheck.size}곡)"
+        val picks = withContext(Dispatchers.IO) {
+            ai.pickOriginals(toCheck.map { AiSong(items[it].query, lookups[it].candidates) })
+        }
+        val needWeb = mutableListOf<Int>()
+        toCheck.forEachIndexed { k, i ->
+            when (val c = picks[k]) {
+                null -> {} // AI 답이 없으면 앱이 고른 것 그대로
+                -1 -> needWeb += i
+                else -> results[i] = lookups[i].candidates[c].copy(query = items[i].query, note = "", ai = "확인")
+            }
+        }
+        needWeb += lookups.indices.filter { items[it].videoId == null && lookups[it].candidates.isEmpty() }
+        if (needWeb.isEmpty()) return results
+        val web = needWeb.sorted().take(MAX_WEB_LOOKUPS)
+        var done = 0
+        phase = "AI가 웹에서 원곡을 찾는 중… 0 / ${web.size}"
+        val gate = Semaphore(3)
+        coroutineScope {
+            web.map { i ->
+                async(Dispatchers.IO) {
+                    val q = items[i].query
+                    val found = gate.withPermit {
+                        runCatching { ai.findOnWeb(q)?.let { yt.verify(q, it) } }.getOrNull()
+                    }
+                    withContext(Dispatchers.Main) {
+                        done++
+                        phase = "AI가 웹에서 원곡을 찾는 중… $done / ${web.size}"
+                    }
+                    results[i] = found ?: Track(q, note = "원곡을 못 찾음 (AI 확인) · ‘고르기’로 직접 고르세요")
+                }
+            }.awaitAll()
+        }
+        return results
     }
 
     fun removeAt(trackIndex: Int) {
