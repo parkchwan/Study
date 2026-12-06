@@ -1,0 +1,167 @@
+package com.aiplaylist.app
+
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+
+/**
+ * 실제 화면(MainActivity)을 가짜 네트워크로 띄워 본다: 공유받기 → 찾기 → 재생 → 빼기 → 저장(로그인 요구).
+ * 기기·에뮬레이터 없이 JVM 에서 돈다. 화면 사진은 app/build/screens/ 에 남는다.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "w411dp-h891dp-xxhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@OptIn(ExperimentalTestApi::class)
+class MainScreenTest {
+    @get:Rule
+    val compose = createEmptyComposeRule()
+
+    private val songs = mapOf(
+        "아이유 - 밤편지" to Triple("BzYnNdJhZQw", "밤편지", "아이유"),
+        "성시경 - 거리에서" to Triple("CCCCCCCCCCC", "거리에서", "성시경"),
+        "Rain by 태연" to Triple("DDDDDDDDDDD", "Rain", "태연"),
+    )
+
+    private val answer = """
+        비 오는 밤 추천곡이에요! 🎧
+
+        1. **아이유 - 밤편지**: 잔잔해요.
+        2. 성시경 – 거리에서
+        3. "Rain" by 태연 — 피아노가 좋은 곡
+        4. 없는가수 - 없는노래
+
+        즐감하세요
+    """.trimIndent()
+
+    private fun searchJson(query: String): String {
+        val hit = songs[query] ?: return """{"contents":{}}"""
+        val (id, title, artist) = hit
+        val item = """{"musicResponsiveListItemRenderer":{
+            "overlay":{"musicItemThumbnailOverlayRenderer":{"content":{"musicPlayButtonRenderer":{"playNavigationEndpoint":
+              {"watchEndpoint":{"videoId":"$id","watchEndpointMusicSupportedConfigs":
+                {"watchEndpointMusicConfig":{"musicVideoType":"MUSIC_VIDEO_TYPE_ATV"}}}}}}}},
+            "flexColumns":[
+              {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"$title"}]}}},
+              {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"$artist"},{"text":" • "},{"text":"3:30"}]}}}]}}"""
+        return """{"contents":{"sectionListRenderer":{"contents":[{"musicShelfRenderer":{"contents":[$item]}}]}}}"""
+    }
+
+    private val fakeHttp = object : Http {
+        override fun request(method: String, url: String, headers: Map<String, String>, body: String?) = when {
+            url.contains("watch_videos") ->
+                HttpResponse(303, "", "https://www.youtube.com/watch?v=BzYnNdJhZQw&list=TLGGtest123")
+            url.contains("/search") -> HttpResponse(200, searchJson(JSONObject(body!!).getString("query")), null)
+            else -> HttpResponse(200, "", null)
+        }
+    }
+
+    @Before
+    fun setUp() {
+        AppViewModel.httpForTests = fakeHttp
+        ApplicationProvider.getApplicationContext<android.app.Application>()
+            .getSharedPreferences("app", 0).edit().clear().commit()
+    }
+
+    @After
+    fun tearDown() {
+        AppViewModel.httpForTests = null
+    }
+
+    /** 화면 사진 (확인용, 실패해도 테스트는 계속). */
+    private fun ActivityScenario<MainActivity>.screenshot(name: String) {
+        compose.waitForIdle()
+        runCatching {
+            onActivity { activity ->
+                val v = activity.window.decorView
+                val bmp = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
+                v.draw(Canvas(bmp))
+                val dir = File("build/screens").apply { mkdirs() }
+                File(dir, "$name.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            }
+        }.onFailure { println("screenshot $name failed: $it") }
+    }
+
+    private fun waitForText(text: String) =
+        compose.waitUntil(10_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+
+    @Test
+    fun shareFromAiAppFindsSongsInOrderAndOpensYouTubeMusic() {
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val share = Intent(ctx, MainActivity::class.java).setAction(Intent.ACTION_SEND)
+            .setType("text/plain").putExtra(Intent.EXTRA_TEXT, answer)
+        ActivityScenario.launch<MainActivity>(share).use { scenario ->
+            waitForText("YouTube Music에서 재생 ▶")
+            scenario.screenshot("1-results")
+            compose.onNodeWithText("3곡 · 못 찾음 1", substring = true).assertExists()
+            listOf("밤편지", "거리에서", "Rain").forEach {
+                compose.onNodeWithTag("list").performScrollToNode(hasText(it))
+                compose.onNodeWithText(it).assertExists()
+            }
+            compose.onNodeWithTag("list").performScrollToNode(hasText("없는가수 - 없는노래"))
+            compose.onNodeWithText("못 찾음").assertExists()
+            compose.onNodeWithTag("list").performScrollToNode(hasText("YouTube Music에서 재생 ▶"))
+
+            compose.onNodeWithText("YouTube Music에서 재생 ▶").performClick()
+            var started: Intent? = null
+            compose.waitUntil(10_000) {
+                scenario.onActivity { started = started ?: shadowOf(it).nextStartedActivity }
+                started != null
+            }
+            assertEquals(YT_MUSIC_PACKAGE, started!!.`package`)
+            assertEquals("https://music.youtube.com/watch?v=BzYnNdJhZQw&list=TLGGtest123", started!!.dataString)
+        }
+    }
+
+    @Test
+    fun pasteRemoveAndSaveAsksForLoginOnlyWhenPressed() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            compose.onNode(hasSetTextAction()).performTextInput("아이유 - 밤편지\n성시경 - 거리에서")
+            compose.onNodeWithText("찾기 ▶").performClick()
+            waitForText("거리에서")
+            // 저장은 누르기 전에는 아무 일도 없다
+            scenario.onActivity { assertEquals(null, shadowOf(it).nextStartedActivity) }
+
+            compose.onNodeWithTag("list").performScrollToNode(hasText("거리에서"))
+            compose.onAllNodesWithText("✕")[0].performClick() // 첫 곡 빼기
+            compose.waitUntil(5_000) { compose.onAllNodesWithText("밤편지").fetchSemanticsNodes().isEmpty() }
+            compose.onNodeWithText("1곡", substring = true).assertExists()
+
+            compose.onNodeWithTag("list").performScrollToNode(hasText("내 재생목록으로 저장…"))
+            compose.onNodeWithText("내 재생목록으로 저장…").performClick()
+            compose.onNodeWithTag("list").performScrollToNode(hasText("저장"))
+            compose.onNodeWithText("비공개로 저장돼요", substring = true).assertExists()
+            scenario.screenshot("2-save")
+            compose.onNodeWithText("저장").performClick()
+            var started: Intent? = null
+            compose.waitUntil(5_000) {
+                scenario.onActivity { started = started ?: shadowOf(it).nextStartedActivity }
+                started != null
+            }
+            assertEquals(LoginActivity::class.java.name, started!!.component?.className)
+        }
+    }
+}

@@ -1,0 +1,9 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+# 서명 열쇠 — 절대 올리지 마세요
+keystore.properties
+*.jks
+*.keystore

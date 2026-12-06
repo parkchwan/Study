@@ -196,6 +196,27 @@ def _from_result(query: str, r: dict) -> Track:
     )
 
 
+# 검색 결과 고르기: 노래방·MR·커버·1시간 반복 같은 것은 피하고, 공식 음원/뮤비를 고른다.
+# 단, 입력에 그 낱말이 들어 있으면(예: "24시간이 모자라", "Mr. Brightside") 감점하지 않는다.
+_BAD = re.compile(r"노래방|karaoke|\bMR\b|\binst(?:rumental)?\b|반주|커버|\bcover\b|reaction|리액션|"
+                  r"\d+\s*시간|\d+\s*hours?\b|\bloop\b|티저|teaser|sped\s*up|slowed|\b8d\b|강좌|"
+                  r"tutorial|lesson|악보|piano\s*ver", re.I)
+_GOOD = re.compile(r"official|\bM/?V\b|뮤직\s*비디오|\baudio\b|topic", re.I)
+
+
+def score_result(query: str, title: str, artist: str, video_type: str | None) -> int:
+    text = f"{title} {artist}".casefold()
+    q = query.casefold()
+    score = 0
+    if any(m.group(0).casefold() not in q for m in _BAD.finditer(text)):
+        score -= 5
+    if _GOOD.search(text):
+        score += 2
+    score += {"MUSIC_VIDEO_TYPE_ATV": 3, "MUSIC_VIDEO_TYPE_OMV": 2}.get(video_type or "", 0)
+    tokens = {t for t in re.split(r"[\s\-–—~/|,()\[\]]+", q) if len(t) >= 2}
+    return score + sum(t in text for t in tokens)
+
+
 def find_track(item: Item) -> Track:
     yt = _client()
     if item.video_id:  # 링크로 준 곡은 검색하지 않고 정보만 가져온다
@@ -208,16 +229,24 @@ def find_track(item: Item) -> Track:
         except Exception:
             return Track(query=item.query, videoId=item.video_id, title=item.video_id)
     last_error = ""
-    for kind in ("songs", "videos"):  # 음원이 없으면 뮤직비디오라도
+    best: tuple[int, Track] | None = None
+    for kind in ("songs", "videos"):  # 음원이 없거나 엉뚱하면 뮤직비디오에서
         try:
-            for r in yt.search(item.query, filter=kind, limit=5):
-                if r.get("videoId"):
-                    t = _from_result(item.query, r)
-                    if kind == "videos":
-                        t.note = "음원이 없어 영상으로 찾음"
-                    return t
+            results = [r for r in yt.search(item.query, filter=kind, limit=5) if r.get("videoId")][:5]
         except Exception as e:  # 한 곡이 실패해도 나머지는 계속
             last_error = str(e)[:120]
+            continue
+        for r in results:
+            t = _from_result(item.query, r)
+            s = score_result(item.query, t.title, t.artist, r.get("videoType"))
+            if kind == "videos":
+                t.note = "음원이 없어 영상으로 찾음"
+            if best is None or s > best[0]:
+                best = (s, t)
+        if best and best[0] >= 0:
+            break
+    if best:
+        return best[1]
     return Track(query=item.query, note=f"못 찾음 {last_error}".strip())
 
 

@@ -101,6 +101,26 @@ def test_search_falls_back_to_videos_and_dedupes(monkeypatch):
     assert "같아서" in tracks[1].note and "영상" in tracks[2].note and "못 찾음" in tracks[3].note
 
 
+def test_search_avoids_karaoke_and_mr_videos(monkeypatch):
+    class FakeYT:
+        def search(self, q, filter, limit):
+            if filter == "songs":
+                return []  # 음원 검색이 비었을 때 (실제로 겪은 경우)
+            return [
+                {"videoId": "KKKKKKKKKKK", "title": "[노래방] 성시경 - 거리에서 MR (남-2key)", "artists": [{"name": "하다지 MR"}]},
+                {"videoId": "LLLLLLLLLLL", "title": "성시경 - 거리에서 [가사/Lyrics]", "artists": [{"name": "웅키"}]},
+                {"videoId": "OOOOOOOOOOO", "title": "성시경 (Sung Si Kyung) - 거리에서 Official Audio",
+                 "artists": [{"name": "성시경"}], "videoType": "MUSIC_VIDEO_TYPE_OMV"},
+            ]
+
+    monkeypatch.setattr(ytm_ai, "_client", lambda: FakeYT())
+    assert ytm_ai.find_track(ytm_ai.Item("성시경 - 거리에서")).videoId == "OOOOOOOOOOO"
+    # 입력에 들어 있는 낱말은 감점하지 않는다
+    assert ytm_ai.score_result("The Killers - Mr. Brightside", "Mr. Brightside", "The Killers", None) > 0
+    assert ytm_ai.score_result("선미 - 24시간이 모자라", "24시간이 모자라", "선미", None) > 0
+    assert ytm_ai.score_result("선미 - 보름달", "보름달 1시간 반복", "x", None) < 0
+
+
 def test_quick_links_builds_music_url_from_redirect(monkeypatch):
     import requests
 

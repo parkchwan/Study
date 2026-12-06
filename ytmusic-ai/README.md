@@ -12,7 +12,11 @@ AI 답변 붙여넣기 ─▶ 곡만 골라냄 ─▶ YouTube Music 검색 ─�
   섞여 있어도 됨)                                          └─▶ ③ [내 재생목록으로 저장]       (원할 때만, 로그인 1회)
 ```
 
-## 시작하기 (Windows)
+## 📱 안드로이드 앱
+휴대폰에서는 [`android/`](android/README.md) 의 앱을 쓰세요. AI 앱에서 답변을 **공유 → AI 추천곡 재생** 하면
+곡을 찾아 YouTube Music 앱에서 순서대로 재생하고, 저장은 원할 때만 합니다. PC 없이 혼자 동작합니다.
+
+## 시작하기 (Windows PC)
 1. Python 3.10 이상 설치: https://www.python.org/downloads/ (설치 첫 화면에서 **Add Python to PATH** 체크)
 2. 이 `ytmusic-ai` 폴더의 **`start.bat` 더블클릭** → 브라우저가 열립니다 (처음 한 번은 준비에 1분 정도)
 3. AI 답변을 붙여넣고 **찾아서 재생 ▶** (Ctrl+Enter)
