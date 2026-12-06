@@ -15,6 +15,8 @@ AI 답변 붙여넣기 ─▶ 곡만 골라냄 ─▶ YouTube Music 검색 ─�
 ## 📱 안드로이드 앱
 휴대폰에서는 [`android/`](android/README.md) 의 앱을 쓰세요. AI 앱에서 답변을 **공유 → AI 추천곡 재생** 하면
 곡을 찾아 YouTube Music 앱에서 순서대로 재생하고, 저장은 원할 때만 합니다. PC 없이 혼자 동작합니다.
+안드로이드 앱은 **앱 안에서 AI(Claude)로 목록을 만들고, 찾은 곡이 원곡인지 AI가 확인**할 수도 있습니다
+(Anthropic API 키 필요 · 자세한 건 [안드로이드 README](android/README.md)). 이 PC판에는 AI 기능이 없습니다.
 
 ## 시작하기 (Windows PC)
 1. Python 3.10 이상 설치: https://www.python.org/downloads/ (설치 첫 화면에서 **Add Python to PATH** 체크)
