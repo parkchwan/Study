@@ -667,11 +667,12 @@ def test_rerank_falls_back_to_other_model(monkeypatch):
     tried = []
     def fake(c, p, s, m, model=None):
         tried.append(model)
-        if model == "gemini-3.5-flash-lite": raise vision.QuotaError("gemini 429", 429)
+        if model in ("gemini-3.8-flash", "gemini-3.5-flash-lite"): raise vision.QuotaError("gemini 429", 429)
         return {"order": [1]}, {"in": 1, "out": 1}
     monkeypatch.setattr(rerank, "gemini_json", fake)
     order, _ = rerank.rerank("q", ["a", "b"], "gemini-3.5-flash-lite")
-    assert order == [1] and tried == ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+    # 정확도 우선: 일반 flash 먼저 → 설정 모델 → 다른 lite
+    assert order == [1] and tried == ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
     tried.clear(); rerank.rerank("q", ["a", "b"], "gemini-3.5-flash-lite")
     assert tried[0] == "gemini-3.1-flash-lite"                    # 성공한 모델을 먼저
 

@@ -28,6 +28,34 @@ const T = 20000;
       && !/준비 중/.test(document.getElementById("status").textContent), null, { timeout: T });
     out.after = await st();
 
+    // 🎯 정밀 검색 AI = Claude Sonnet 5.5 (태블릿이 직접 부름, 가짜 응답)
+    const seen = [];
+    await p.route("https://api.anthropic.com/v1/messages", async route => {
+      const req = route.request();
+      const cors = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "POST" };
+      if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
+      seen.push({ headers: req.headers(), body: req.postDataJSON() });
+      return route.fulfill({ status: 200, headers: { ...cors, "content-type": "application/json" }, body: JSON.stringify({
+        type: "message", role: "assistant", model: "claude-sonnet-5-5", stop_reason: "end_turn",
+        content: [{ type: "text", text: '{"order":[1]}' }] }) });
+    });
+    await p.evaluate(() => { localStorage.setItem("claude_key", "sk-ant-test"); localStorage.setItem("ai_precise", "1"); aiButton(); });
+    await p.fill("#q", "그림");
+    await p.waitForFunction(() => /Sonnet 5\.5가 고른 결과/.test(document.getElementById("count").textContent), null, { timeout: T });
+    const b0 = (seen[0] || {}).body || {}, h0 = (seen[0] || {}).headers || {};
+    out.claude = { n: seen.length, model: b0.model, ver: h0["anthropic-version"], browser: h0["anthropic-dangerous-direct-browser-access"],
+                   beta: h0["anthropic-beta"], fallbacks: b0.fallbacks, fmt: ((b0.output_config || {}).format || {}).type,
+                   body: /본문:/.test(((b0.messages || [])[0] || {}).content || ""), count: await p.textContent("#count"),
+                   top: await p.evaluate(() => state.results[0] && state.results[0]._ai) };
+    out.keybar = await p.evaluate(() => {            // 키 막대: 정밀 검색 AI 고르기 + 클로드 키 버튼
+      const had = DATA.meta.embed; DATA.meta.embed = had || { dim: 8 }; keyBar();
+      const sel = document.getElementById("rrSel"), r = { value: sel && sel.value, n: sel ? sel.options.length : 0,
+        ckey: (document.getElementById("ckeyBtn") || {}).textContent || "" };
+      DATA.meta.embed = had; document.getElementById("keybar").hidden = true; return r;
+    });
+    await p.evaluate(() => { localStorage.setItem("ai_precise", "0"); aiButton(); });
+    await p.unroute("https://api.anthropic.com/v1/messages");
+
     await p.fill("#q", "베이크");
     await p.press("#q", "Enter");
     await p.waitForSelector(".card img", { timeout: T });

@@ -13,12 +13,16 @@ SCHEMA = {"type": "OBJECT", "properties": {"order": {"type": "ARRAY", "items": {
           "required": ["order"]}
 
 
+PROMPT = ("건축시공기술사 수험 자료에서 사용자가 찾는 페이지를 고르는 일이다. "   # index.html 의 RR_PROMPT 와 같은 내용
+          "후보마다 '파일명 쪽 | 요약 | 개념 | 그림·표 제목 | 본문 일부'가 있다. 질문의 뜻(문맥·의도)을 이해하고, "
+          "그 주제를 직접 다루는 페이지(정의·원리·특징·시공 순서·유의사항·대책을 설명하거나, 그 주제의 그림·표가 있는 쪽)만 "
+          "관련도가 높은 순서로 최대 15개 골라라. 낱말이 스쳐 지나가듯 나오거나 주제가 다른 페이지는 빼라. "
+          "맞는 페이지가 없으면 빈 목록. JSON {\"order\":[번호...]}.")
+
+
 def prompt(q: str, cands: list[str]) -> str:
-    lines = "\n".join(f"[{i}] {c[:400]}" for i, c in enumerate(cands))
-    return ("건축시공기술사 수험 자료에서 사용자가 찾는 페이지를 고르는 일이다. 질문의 뜻(문맥·의도)을 이해하고, "
-            "아래 후보 중 질문에 실제로 답이 되거나 직접 관련된 페이지 번호만 관련도가 높은 순서로 나열하라. "
-            "단어만 겹치고 주제가 다른 페이지는 빼라. JSON {\"order\":[번호...]}.\n"
-            f"질문: {q}\n후보:\n{lines}")
+    lines = "\n".join(f"[{i}] {c[:700]}" for i, c in enumerate(cands))
+    return f"{PROMPT}\n질문: {q}\n후보:\n{lines}"
 
 
 _good_model: dict = {}
@@ -27,16 +31,18 @@ _good_model: dict = {}
 def _alternatives(client: httpx.Client, first: str | None) -> list[str]:
     """한도·과부하 때 시도할 같은 계열 모델 (모델마다 한도가 따로라서)."""
     from .vision import _version, list_gemini_models
-    out = [m for m in (_good_model.get("m"), first) if m]
+    out = [m for m in (_good_model.get("m"),) if m]
     try:
         names = [n.removeprefix("models/") for n in list_gemini_models(client)]
         import re
         fam = [n for n in names if re.match(r"^gemini-[\d.]+-flash(-lite)?(-latest|-\d+)?$", n)]
-        out += sorted([n for n in fam if "lite" in n], key=_version, reverse=True)
+        # 정확도 우선: 일반 flash → (설정 모델) → lite
         out += sorted([n for n in fam if "lite" not in n], key=_version, reverse=True)
+        out.append(first)
+        out += sorted([n for n in fam if "lite" in n], key=_version, reverse=True)
     except Exception:
-        pass
-    return list(dict.fromkeys(out))[:4]
+        out.append(first)
+    return list(dict.fromkeys(m for m in out if m))[:4]
 
 
 def rerank(q: str, cands: list[str], model: str | None = None) -> tuple[list[int], dict]:
@@ -45,7 +51,7 @@ def rerank(q: str, cands: list[str], model: str | None = None) -> tuple[list[int
         err: Exception | None = None
         for m in _alternatives(client, model) or [None]:
             try:
-                data, usage = gemini_json(client, prompt(q, cands), SCHEMA, 300, m)
+                data, usage = gemini_json(client, prompt(q, cands), SCHEMA, 1024, m)
                 _good_model["m"] = m
                 break
             except (QuotaError, ModelNotFound, ServerBusy) as e:   # 다음 모델로

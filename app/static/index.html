@@ -254,21 +254,26 @@ function search() {
   const my = ++seq;
   if (!DATA) return;
   showResults(rank(state.q, state.kind, null));          // 1) 글자·동의어 검색 → 즉시 표시
-  clearTimeout(semTimer);
+  clearTimeout(semTimer); clearTimeout(aiTimer);
   if (!state.q || (!EMB && !aiOn())) return;
+  let res = null;
   semTimer = setTimeout(async () => {                     // 입력이 멈추면
-    let res = null;
     if (EMB) {                                            // 2) 의미 검색을 더해 다시 정렬
       const qv = await queryVector(state.q);
       if (my !== seq) return;
       if (qv) { res = rank(state.q, state.kind, qv); showResults(res); }
     }
-    if (aiOn()) {                                         // 3) AI 정밀 검색: 상위 후보를 AI가 뜻에 맞게 다시 고름
-      const rr = await aiRerank(state.q, res || rank(state.q, state.kind, null), my);
-      if (rr && my === seq) showResults(rr);
-    }
   }, 600);
+  if (aiOn() && state.q.trim().length >= 2)               // 3) AI 정밀 검색: 입력이 1.5초 멈췄을 때만 (글자마다 AI를 부르지 않게)
+    aiTimer = setTimeout(async () => {
+      if (my !== seq) return;
+      let base = res;
+      if (!base && EMB) { const qv = await queryVector(state.q); if (my !== seq) return; if (qv) base = rank(state.q, state.kind, qv); }
+      const rr = await aiRerank(state.q, base || rank(state.q, state.kind, null), my);
+      if (rr && my === seq) showResults(rr);
+    }, 1500);
 }
+let aiTimer;
 let weakShown = false, lastAll = [];
 function showResults(results, keepWeak) {
   lastAll = results;
@@ -280,7 +285,7 @@ function showResults(results, keepWeak) {
         exa = results.filter(p => p._exact).length;
   $("count").innerHTML = !state.q ? (results.length ? `전체 ${results.length}쪽` : "") : results.length
     ? (exa ? `✅ 정확히 일치 ${exa}쪽 · ` : "")
-      + (ai ? `🎯 AI가 고른 결과 ${ai}쪽` : `관련 높은 결과 ${strong.length - exa}쪽${sem ? ` (뜻이 비슷한 결과 ${sem}쪽 포함)` : ""}`)
+      + (ai ? `🎯 ${esc(rrUsed || "AI")}가 고른 결과 ${ai}쪽` : `관련 높은 결과 ${strong.length - exa}쪽${sem ? ` (뜻이 비슷한 결과 ${sem}쪽 포함)` : ""}`)
       + (weak ? ` · <a href="#" id="weakLink">${weakShown ? "관련도 낮은 결과 숨기기" : `관련도 낮은 결과 ${weak}쪽 더 보기`}</a>` : "")
     : "";
   const wl = document.getElementById("weakLink");
@@ -648,9 +653,19 @@ function getKey() { try { return localStorage.getItem("gemini_key") || ""; } cat
 function keyBar(msg) {      // 태블릿: 의미 검색용 키를 이 기기에만 저장 (NAS 파일에는 키가 없음)
   if (!STATIC_MODE || !DATA || !DATA.meta.embed) return;
   const key = getKey(), bar = $("keybar"); bar.hidden = false;
-  bar.innerHTML = key && !msg
+  const rrCtl = ` · 🎯 정밀 검색 AI <select id="rrSel">${Object.entries(RR_AIS).map(([v, n]) =>
+      `<option value="${v}"${v === rrAi() ? " selected" : ""}>${n}</option>`).join("")}</select>`
+    + (rrAi() === "gemini" ? "" : ` <button id="ckeyBtn">${claudeKey() ? "클로드 키 바꾸기" : "클로드 키 입력"}</button>`);
+  bar.innerHTML = (key && !msg
     ? `🧠 의미 검색 켜짐 <button id="keyBtn">키 바꾸기</button>`
-    : `🔑 ${msg || "뜻으로 찾는 검색을 켜려면 Gemini API 키를 한 번 입력해 주세요 (이 기기에만 저장)."} <button id="keyBtn">키 입력</button>`;
+    : `🔑 ${msg || "뜻으로 찾는 검색을 켜려면 Gemini API 키를 한 번 입력해 주세요 (이 기기에만 저장)."} <button id="keyBtn">키 입력</button>`) + rrCtl;
+  $("rrSel").onchange = e => { try { localStorage.setItem("rr_ai", e.target.value); } catch (x) {} rrCache.clear(); keyBar(); aiButton(); search(); };
+  if ($("ckeyBtn")) $("ckeyBtn").onclick = () => {
+    const k = prompt("Claude API 키 (sk-ant-…). console.anthropic.com 에서 만든 키예요. 이 기기 브라우저에만 저장됩니다.", "");
+    if (k === null) return;
+    try { k.trim() ? localStorage.setItem("claude_key", k.trim()) : localStorage.removeItem("claude_key"); } catch (e) {}
+    rrCache.clear(); keyBar(); aiButton(); search();
+  };
   $("keyBtn").onclick = () => {
     const k = prompt("Gemini API 키 (AIza… 또는 AQ.…). 이 태블릿 브라우저에만 저장됩니다.", "");
     if (k === null) return;
@@ -659,10 +674,17 @@ function keyBar(msg) {      // 태블릿: 의미 검색용 키를 이 기기에�
   };
 }
 // ── ③ AI 정밀 검색 ──
-function aiAvail() { return !!(DATA && DATA.meta.ai && (DATA.meta.ai.rerank || (STATIC_MODE && getKey()))); }
+function aiAvail() { return !!(DATA && DATA.meta.ai && (DATA.meta.ai.rerank || (STATIC_MODE && (getKey() || claudeOk())))); }
+// 정밀 검색 AI 고르기 (이 기기에만 저장). 클로드 키가 없거나 실패하면 Gemini로
+const RR_AIS = { "claude-sonnet-5-5": "Claude Sonnet 5.5", "claude-haiku-5-5": "Claude Haiku 5.5",
+                 "claude-opus-5-5": "Claude Opus 5.5", gemini: "Gemini" };
+function rrAi() { let v = ""; try { v = localStorage.getItem("rr_ai") || ""; } catch (e) {} return RR_AIS[v] ? v : "claude-sonnet-5-5"; }
+function claudeKey() { try { return localStorage.getItem("claude_key") || ""; } catch (e) { return ""; } }
+function claudeOk() { return rrAi() !== "gemini" && !!claudeKey(); }
+let rrUsed = "", claudeErr = "";
 function aiOn() { try { return aiAvail() && localStorage.getItem("ai_precise") === "1"; } catch (e) { return false; } }
 function aiButton() {
-  $("camBtn").hidden = !aiAvail();
+  $("camBtn").hidden = !(DATA && DATA.meta.ai && (DATA.meta.ai.photo || (STATIC_MODE && getKey())));   // 사진 읽기는 Gemini
   const b = $("aiBtn"); b.hidden = !aiAvail();
   b.classList.toggle("on", aiOn()); b.textContent = `🎯 AI 정밀 검색: ${aiOn() ? "켬" : "끔"}`;
 }
@@ -670,21 +692,65 @@ $("aiBtn").onclick = () => {
   try { localStorage.setItem("ai_precise", aiOn() ? "0" : "1"); } catch (e) {}
   aiButton(); search();
 };
-function candText(p) {
-  const its = p.items.map(it => `[${KINDS[it.kind] || it.kind}] ${it.title} ${String(it.description || "").slice(0, 80)}`).join(" / ");
-  return `${p.file_name} ${p.page_no}쪽 | ${p.summary || ""} | 개념: ${(p.concepts || []).join(", ")} | ${its}`.slice(0, 400);
+// 본문에서 검색어가 처음 나오는 부근을 잘라 냄 (없으면 앞부분). 조사가 붙은 낱말은 끝 글자를 떼고도 찾아 봄
+function snippet(body, q, n = 220) {
+  const s = String(body || "").replace(/\s+/g, " ").trim();
+  if (!s) return "";
+  const words = String(q).split(/[\s,·/]+/).filter(w => w.length >= 2).sort((a, b) => b.length - a.length);
+  let at = -1;
+  for (const w of words) {
+    for (const v of w.length >= 3 ? [w, w.slice(0, -1)] : [w]) { const i = s.indexOf(v); if (i >= 0) { at = i; break; } }
+    if (at >= 0) break;
+  }
+  if (at < 0) return s.slice(0, n);
+  const st = Math.max(0, at - 70);
+  return (st ? "…" : "") + s.slice(st, st + n);
 }
-function rerankPrompt(q, cands) {   // app/rerank.py 와 같은 내용
-  return "건축시공기술사 수험 자료에서 사용자가 찾는 페이지를 고르는 일이다. 질문의 뜻(문맥·의도)을 이해하고, "
-    + "아래 후보 중 질문에 실제로 답이 되거나 직접 관련된 페이지 번호만 관련도가 높은 순서로 나열하라. "
-    + "단어만 겹치고 주제가 다른 페이지는 빼라. JSON {\"order\":[번호...]}.\n"
-    + `질문: ${q}\n후보:\n` + cands.map((c, i) => `[${i}] ${c}`).join("\n");
+function candText(p, q) {
+  const its = p.items.map(it => `[${KINDS[it.kind] || it.kind}] ${it.title} ${String(it.description || "").slice(0, 50)}`).join(" / ");
+  const head = `${p.file_name} ${p.page_no}쪽 | ${p.summary || ""} | 개념: ${(p.concepts || []).join(", ")} | ${its}`.slice(0, 320);
+  const body = snippet(TEXT[p.page_key], q || "");
+  return body ? `${head} | 본문: ${body}` : head;
+}
+const RR_PROMPT = "건축시공기술사 수험 자료에서 사용자가 찾는 페이지를 고르는 일이다. "   // app/rerank.py 와 같은 내용
+  + "후보마다 '파일명 쪽 | 요약 | 개념 | 그림·표 제목 | 본문 일부'가 있다. 질문의 뜻(문맥·의도)을 이해하고, "
+  + "그 주제를 직접 다루는 페이지(정의·원리·특징·시공 순서·유의사항·대책을 설명하거나, 그 주제의 그림·표가 있는 쪽)만 "
+  + "관련도가 높은 순서로 최대 15개 골라라. 낱말이 스쳐 지나가듯 나오거나 주제가 다른 페이지는 빼라. "
+  + "맞는 페이지가 없으면 빈 목록. JSON {\"order\":[번호...]}.";
+function rerankPrompt(q, cands) {
+  return RR_PROMPT + `\n질문: ${q}\n후보:\n` + cands.map((c, i) => `[${i}] ${c}`).join("\n");
+}
+const RR_SCHEMA = { type: "object", properties: { order: { type: "array", items: { type: "integer" } } },
+                    required: ["order"], additionalProperties: false };
+// Claude: 태블릿에서 직접 부름 (키는 이 기기에만). 거절·오류면 null → Gemini로
+async function claudeRerank(q, texts, model, key) {
+  const headers = { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2026-10-21",
+                    "anthropic-dangerous-direct-browser-access": "true" };
+  const body = { model, max_tokens: 4000, messages: [{ role: "user", content: rerankPrompt(q, texts) }],
+                 output_config: { effort: "low", format: { type: "json_schema", schema: RR_SCHEMA } } };
+  if (model !== "claude-haiku-5-5") {           // 안전 판단으로 거절되면 같은 요청을 다른 모델이 이어서 처리
+    headers["anthropic-beta"] = "server-side-fallback-2026-07-01";
+    body.fallbacks = "default";
+  }
+  const r = await fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers, body: JSON.stringify(body) });
+  if (!r.ok) {
+    let detail = ""; try { detail = ((await r.json()).error || {}).message || ""; } catch (e) {}
+    rrError = ({ 401: "클로드 키가 맞지 않음", 403: "클로드 키 권한 없음", 402: "클로드 결제(충전) 확인 필요",
+                 429: "클로드 사용 한도 초과", 529: "클로드 서버 바쁨" }[r.status] || `클로드 오류 ${r.status}`)
+              + (r.status === 400 && detail ? `: ${detail.slice(0, 80)}` : "");
+    return null;
+  }
+  const j = await r.json();
+  if (j.stop_reason === "refusal") { rrError = "클로드가 답을 거절함"; return null; }
+  const txt = (j.content || []).filter(b => b.type === "text").map(b => b.text).join("");
+  try { return JSON.parse(txt.slice(txt.indexOf("{"), txt.lastIndexOf("}") + 1)).order; }
+  catch (e) { rrError = "클로드 응답 형식 오류"; return null; }
 }
 let rrError = "";
 // 한 모델이 사용 한도(429)·없음(404)·과부하(503)면 같은 계열의 다른 모델로 바꿔 시도 (모델마다 한도가 따로)
 async function rerankModels(key, first) {
-  let saved = ""; try { saved = localStorage.getItem("rr_model") || ""; } catch (e) {}
-  const list = [saved, first].filter(Boolean);
+  let saved = ""; try { saved = localStorage.getItem("rr_model2") || ""; } catch (e) {}
+  const list = [saved].filter(Boolean);
   try {
     const r = await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000", { headers: { "x-goog-api-key": key } });
     if (r.ok) {
@@ -695,13 +761,20 @@ async function rerankModels(key, first) {
       const ver = n => parseFloat((n.match(/gemini-([\d.]+)/) || [0, 0])[1]);
       const lite = names.filter(n => n.includes("lite")).sort((a, b) => ver(b) - ver(a));
       const flash = names.filter(n => !n.includes("lite")).sort((a, b) => ver(b) - ver(a));
-      list.push(...lite, ...flash);
+      list.push(...flash, first, ...lite);       // 정확도 우선: 일반 flash → (설정 모델) → lite
     }
   } catch (e) {}
-  return [...new Set(list)].slice(0, 4);
+  if (list.length <= 1) list.push(first);
+  return [...new Set(list.filter(Boolean))].slice(0, 4);
 }
 async function callRerank(q, texts) {
-  const ai = DATA.meta.ai; rrError = "";
+  const ai = DATA.meta.ai; rrError = ""; rrUsed = "";
+  if (!ai.rerank && claudeOk()) {                         // 고른 AI가 Claude면 먼저 Claude로
+    const order = await claudeRerank(q, texts, rrAi(), claudeKey());
+    if (order) { rrUsed = RR_AIS[rrAi()].replace(/^Claude /, ""); return order; }
+    if (!getKey()) return null;                           // Gemini 키도 없으면 실패
+    claudeErr = rrError; rrError = "";
+  } else claudeErr = "";
   if (ai.rerank) {
     const r = await fetch(ai.rerank, { method: "POST", headers: { "Content-Type": "application/json" },
                                        body: JSON.stringify({ q, cands: texts }) });
@@ -711,9 +784,9 @@ async function callRerank(q, texts) {
   const key = getKey(); if (!key) return null;
   const body = gen => JSON.stringify({ contents: [{ parts: [{ text: rerankPrompt(q, texts) }] }], generationConfig: gen });
   for (const model of await rerankModels(key, ai.model)) {
-    const gen = { responseMimeType: "application/json", temperature: 0.1, maxOutputTokens: 300,
+    const gen = { responseMimeType: "application/json", temperature: 0.1, maxOutputTokens: 2048,
       responseSchema: { type: "OBJECT", properties: { order: { type: "ARRAY", items: { type: "INTEGER" } } }, required: ["order"] },
-      thinkingConfig: { thinkingLevel: "minimal" } };
+      thinkingConfig: { thinkingLevel: "low" } };
     for (let t = 0; t < 2; t++) {
       const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
         method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": key }, body: body(gen) });
@@ -727,7 +800,8 @@ async function callRerank(q, texts) {
       const txt = parts.filter(x => !x.thought).map(x => x.text || "").join("");
       try {
         const order = JSON.parse(txt.slice(txt.indexOf("{"), txt.lastIndexOf("}") + 1)).order;
-        try { localStorage.setItem("rr_model", model); } catch (e) {}
+        try { localStorage.setItem("rr_model2", model); } catch (e) {}
+        rrUsed = claudeErr ? `Gemini (클로드 실패: ${claudeErr})` : "Gemini";
         return order;
       } catch (e) { rrError = "응답 형식 오류"; break; }
     }
@@ -820,18 +894,18 @@ addEventListener("beforeinstallprompt", e => { e.preventDefault(); installEvt = 
 if ("serviceWorker" in navigator && isSecureContext) navigator.serviceWorker.register("sw.js").catch(() => {});
 const rrCache = new Map();
 async function aiRerank(q, results, my) {
-  const cands = results.filter(p => !p._exact).slice(0, 30);
+  const cands = results.filter(p => !p._exact).slice(0, 40);
   if (cands.length < 2) return null;
-  const ck = `${q}|${state.kind}|${cands.map(p => p.page_key).join(",")}`;
+  const ck = `${rrAi()}|${q}|${state.kind}|${cands.map(p => p.page_key).join(",")}`;
   let order = rrCache.get(ck);
   if (!order) {
     const prev = $("count").innerHTML; $("count").innerHTML = prev + " · 🎯 AI가 고르는 중…";
-    try { order = await callRerank(q, cands.map(candText)); } catch (e) { order = null; }
+    try { order = await callRerank(q, cands.map(p => candText(p, q))); } catch (e) { order = null; }
     if (my === seq && !order) $("count").innerHTML = prev + ` · AI 정밀 검색 실패${rrError ? `: ${esc(rrError)}` : ""} (일반 결과 표시)`;
     if (!order) return null;
     order = order.filter(i => Number.isInteger(i) && i >= 0 && i < cands.length);
-    rrCache.set(ck, order);
-  }
+    rrCache.set(ck, { order, used: rrUsed });
+  } else { rrUsed = order.used; order = order.order; }
   const exact = results.filter(p => p._exact);                     // '정확히 일치'는 AI와 상관없이 맨 위 고정
   const ex = new Set(exact.map(p => p.page_key));
   order = order.filter(i => !ex.has(cands[i].page_key));
@@ -839,7 +913,8 @@ async function aiRerank(q, results, my) {
   const picked = new Set(order.map(i => cands[i].page_key));
   return [...exact.map(p => ({ ...p, _weak: false })),
           ...order.map(i => ({ ...cands[i], _ai: true, _weak: false })),
-          ...results.filter(p => !picked.has(p.page_key) && !ex.has(p.page_key)).map(p => ({ ...p, _ai: false, _weak: true }))];
+          // AI가 안 고른 페이지: 숨기지 않고 원래 관련도 그대로 아래에 (AI가 놓쳐도 찾을 수 있게)
+          ...results.filter(p => !picked.has(p.page_key) && !ex.has(p.page_key)).map(p => ({ ...p, _ai: false }))];
 }
 function countKinds() {
   state.byKind = {};

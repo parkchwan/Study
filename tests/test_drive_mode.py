@@ -257,6 +257,11 @@ def test_drive_app_in_browser(drive_export, tmp_path):
     out = json.loads(r.stdout.strip().splitlines()[-1])
     assert out["before"].startswith("⚠") and out["banner"]                      # 처음: 연결 안내
     assert "시각자료 페이지 2" in out["after"], out                              # 연결하자마자 데이터 열림
+    c = out["claude"]                                                          # 정밀 검색 AI = Claude Sonnet 5.5
+    assert c["n"] == 1 and c["model"] == "claude-sonnet-5-5" and c["ver"] == "2026-10-21", c
+    assert c["browser"] == "true" and c["beta"] == "server-side-fallback-2026-07-01" and c["fallbacks"] == "default", c
+    assert c["fmt"] == "json_schema" and c["body"] and c["top"] is True, c        # 본문 일부까지 보냄, AI가 고른 쪽이 맨 위
+    assert out["keybar"] == {"value": "claude-sonnet-5-5", "n": 4, "ckey": "클로드 키 바꾸기"}, out["keybar"]
     assert out["cards"] >= 1 and out["thumbsOk"] >= 1, out                     # 검색 결과 그림이 드라이브에서 옴
     assert out["pageOk"], out                                                  # 페이지 크게 보기
     assert out["range"]["status"] == 206 and out["range"]["len"] == 100 and out["range"]["cr"].endswith("/" + str((my / "기타" / "큰 파일.pdf").stat().st_size))
