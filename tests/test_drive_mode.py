@@ -259,6 +259,7 @@ def test_drive_app_in_browser(drive_export, tmp_path):
     finally:
         drv.shutdown(); web.shutdown()
     if os.environ.get("DEBUG"):
+        Path(os.environ["DEBUG"] + ".out").write_text(r.stdout + r.stderr, encoding="utf-8")
         Path(os.environ["DEBUG"]).write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in log), encoding="utf-8")
     assert r.returncode == 0, r.stdout + r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1])
@@ -280,7 +281,11 @@ def test_drive_app_in_browser(drive_export, tmp_path):
     assert sent < big
     assert out["origOk"] and out["fallbackOk"], out
     mark = next(i for i, x in enumerate(log) if x["path"].endswith("/__mark"))
-    after = log[mark:]
+    mark2 = next(i for i, x in enumerate(log) if x["path"].endswith("/__mark2"))
+    relist = [x for x in log[mark2:] if "in parents and trashed = false" in x["q"] and "name =" not in x["q"]]
+    assert relist and all("createdTime" not in x["q"] for x in relist), "목록이 사라졌는데 처음부터 다시 받지 않음"
+    assert out["status"].get("version", "").startswith("r") and out["status"]["thumbs"] >= 2, json.dumps(out["status"])
+    after = log[mark:mark2]
     assert out["warmed"]
     assert not [x for x in after if ".webp'" in x["q"]], "목록을 받은 뒤에도 그림마다 이름 검색을 함"
     assert any("fields" not in x and x["alt"] != "media" and x["path"].startswith("/drive/v3/files/") for x in after) or True

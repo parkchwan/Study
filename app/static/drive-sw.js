@@ -5,6 +5,7 @@
 //  - 원본 PDF: files/<내 드라이브 기준 경로> → 원본을 직접, 필요한 부분만(Range) 받음
 //  - 로그인 열쇠(1시간짜리)는 화면(drive.js)이 받아 IndexedDB 에 넣어 둠
 //  - 한 번 받은 그림·데이터는 기기에 저장 → 다음부터 바로, 인터넷이 끊겨도 보임
+const APP_VERSION = "r (2026-12-16)";                    // ☁ 설정 창에 보임 → 새 버전이 적용됐는지 확인용
 const DRV_DEFAULT = "https://www.googleapis.com/drive/v3";
 const DCACHE = "drive-data-v1";
 const DATA_RE = /^(data\.json|questions\.json|text\.json|thesaurus\.json|embeddings\.bin|img\/(pages|thumbs)\/[^/]+\.webp|files\/.+)$/;
@@ -108,7 +109,7 @@ async function resolve(base, segs, folder = false) {
   const hit = m.get(key);
   if (hit) return hit;
   // 그림 목록을 이번에 다 받았으면 목록에 없는 그림은 '없음' (느린 이름 검색 없이 바로 → 화면이 원본 PDF로 대신 그림)
-  if (warmDone && base === "site" && segs[0] === "img" && segs.length === 3) return null;
+  if (base === "site" && segs[0] === "img" && segs.length === 3 && folderDone[segs[1]]) return null;
   let parent = base === "site" ? await siteRoot() : "root";
   if (!parent) return null;
   for (let i = 0; i < segs.length; i++) {
@@ -131,7 +132,13 @@ function forget(base, segs) { if (IDS) { IDS.delete(base + ":" + segs.join("/"))
 
 // 그림 폴더 목록을 미리 한꺼번에 받아 둠 (그림마다 이름으로 찾는 느린 검색을 없앰). 두 번째부터는 새로 생긴 것만.
 // 태블릿은 서비스 워커를 30초쯤 쉬면 멈추므로, 쪽마다 진행 위치를 저장해 두고 다음에 이어서 받음
-let warming = null, warmDone = false;
+let warming = null, warmDone = false, warmErr = "";
+const folderDone = {};                                   // thumbs / pages: 이번에 목록이 온전히 갖춰졌나
+function countDir(dir) {
+  let n = 0; const pre = `site:${dir}/`;
+  for (const k of IDS.keys()) if (k.startsWith(pre)) n++;
+  return n;
+}
 async function tellClients(msg) {
   for (const c of await self.clients.matchAll({ includeUncontrolled: true })) c.postMessage(msg);
 }
@@ -139,15 +146,18 @@ async function listFolder(dir, counter) {
   const f = await resolve("site", dir.split("/"), true);
   if (!f) return false;
   const mark = "listed:" + dir, partKey = "listing:" + dir;
-  const last = await kvGet(mark);
+  const last = await kvGet(mark), m = await ids();
   let part = await kvGet(partKey);
   if (part && part.id !== f.id) part = null;
   let q = `${qs(f.id)} in parents and trashed = false`;
   const started = part ? part.started : new Date().toISOString();
-  if (!part && last && last.id === f.id)
+  // 지난번에 다 받았고, 받아 둔 목록도 그대로 있을 때만 '새로 생긴 것만'. 목록이 사라졌으면(예전 버전) 처음부터 전부
+  // (받아 둔 목록에 지난번 표식(gen)이 그대로 있어야 '그대로 있음')
+  const intact = last && last.id === f.id && last.gen && m.get("gen:" + dir) === last.gen;
+  if (!part && intact)
     q += ` and createdTime > ${qs(new Date(Date.parse(last.at) - 6 * 3600e3).toISOString().slice(0, 19))}`;
   if (part) q = part.q;
-  const m = await ids();
+  if (!intact && !part) tellClients({ type: "drive-warm", n: counter.n, done: false });
   let page = part ? part.token : "";
   for (;;) {
     const p = new URLSearchParams({ q, fields: "nextPageToken,files(id,name)", pageSize: "1000" });
@@ -164,17 +174,25 @@ async function listFolder(dir, counter) {
     tellClients({ type: "drive-warm", n: counter.n, done: false });
     if (!page) break;
   }
-  await kvSet(mark, { id: f.id, at: started });
+  const gen = Math.random().toString(36).slice(2);
+  m.set("gen:" + dir, gen);
+  await saveIdsNow();
+  await kvSet(mark, { id: f.id, at: started, gen });
+  folderDone[dir.split("/")[1]] = true;
   return true;
 }
 function warm() {
   if (warmDone) return Promise.resolve();
   if (warming) return warming;
+  warmErr = "";
   const counter = { n: 0 };
   warming = Promise.all(["img/thumbs", "img/pages"].map(d => listFolder(d, counter)))
-    .then(ok => { if (ok.every(Boolean)) { warmDone = true; tellClients({ type: "drive-warm", n: counter.n, done: true }); } })
-    .catch(() => {})
-    .finally(() => { if (!warmDone) setTimeout(() => { warming = null; }, 30000); });   // 실패하면 30초 뒤 다시
+    .then(ok => { if (ok.every(Boolean)) { warmDone = true; warmErr = ""; tellClients({ type: "drive-warm", n: counter.n, done: true }); } })
+    .catch(e => {
+      if (e instanceof NeedAuth) return;                    // 로그인 전·열쇠 만료: 연결되면 다시 (drive-token)
+      warmErr = String(e && e.message || e); tellClients({ type: "drive-warm", n: counter.n, done: false, err: warmErr });
+    })
+    .finally(() => { if (!warmDone) setTimeout(() => { warming = null; }, 5000); });   // 실패하면 5초 뒤부터 다시
   return warming;
 }
 
@@ -287,7 +305,16 @@ self.addEventListener("fetch", event => {
 
 self.addEventListener("message", e => {
   const m = e.data || {};
-  if (m.type === "drive-token") { TOK = null; e.waitUntil(warm()); }
-  if (m.type === "drive-warm") e.waitUntil(warm());              // 화면이 켜져 있는 동안 계속 이어서 받게
-  if (m.type === "drive-cfg") { CFG = null; IDS = new Map(); warming = null; warmDone = false; kvSet("ids", {}).catch(() => {}); }
+  const warmIfToken = () => token().then(t => (t && !warmDone ? warm() : null)).catch(() => {});
+  if (m.type === "drive-token") { TOK = null; warming = null; e.waitUntil(warmIfToken()); }
+  if (m.type === "drive-warm") e.waitUntil(warmIfToken());       // 화면이 켜져 있는 동안 계속 이어서 받게
+  if (m.type === "drive-cfg") {
+    CFG = null; IDS = new Map(); warming = null; warmDone = false;
+    for (const k of Object.keys(folderDone)) delete folderDone[k];
+    kvSet("ids", {}).catch(() => {});
+  }
+  if (m.type === "drive-status" && e.source)                 // ☁ 설정 창의 상태 줄 (+ 목록 받기도 깨움)
+    e.waitUntil(Promise.all([ids().then(() => e.source.postMessage({ type: "drive-status", version: APP_VERSION,
+      thumbs: countDir("img/thumbs"), pages: countDir("img/pages"), done: warmDone, err: warmErr })),
+      warmIfToken()]));
 });

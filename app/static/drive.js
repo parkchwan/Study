@@ -81,12 +81,15 @@ const DRIVE = (() => {
       <label>데이터 폴더 이름 <small>PC가 내보내는 내 드라이브 폴더 (보통 바꿀 필요 없음)</small>
         <input id="dvFolder" autocomplete="off" spellcheck="false" value="${escH(cfg.folder || "_drive_index_site")}"></label>
       <small>교재 파일은 이 기기와 선생님 구글 계정 사이에서만 오가요. 드라이브는 <b>읽기만</b> 하고 고치거나 지우지 않아요.</small>
+      <small id="dvStatus">상태 확인 중…</small>
       <div class="btns">
         ${tok ? `<button id="dvOut">연결 끊기</button>` : ""}
         ${cfg.cid ? `<button id="dvCancel">닫기</button>` : ""}
         <button class="go" id="dvSave">저장하고 연결</button>
       </div></div>`;
     document.body.appendChild(d);
+    if (navigator.serviceWorker && navigator.serviceWorker.controller)
+      navigator.serviceWorker.controller.postMessage({ type: "drive-status" });
     const q = id => document.getElementById(id);
     if (q("dvCancel")) q("dvCancel").onclick = () => d.remove();
     if (q("dvOut")) q("dvOut").onclick = async () => {
@@ -167,7 +170,8 @@ const DRIVE = (() => {
       document.body.appendChild(el);
     }
     const n = m.n.toLocaleString();
-    el.textContent = `🖼 그림 목록 준비 중 ${total ? `${n} / ${total.toLocaleString()}` : n} (처음 한 번만, 끝나면 그림이 바로 떠요)`;
+    el.textContent = m.err ? `🖼 그림 목록 받기 실패 (${m.err}) — 잠시 뒤 다시 시도해요`
+      : `🖼 그림 목록 준비 중 ${total ? `${n} / ${total.toLocaleString()}` : n} (처음 한 번만, 끝나면 그림이 바로 떠요)`;
   }
 
   function retryImages() {
@@ -209,8 +213,14 @@ const DRIVE = (() => {
         banner(lsGet(CONNECTED) === "1" ? "구글 연결 시간이 끝났어요. 화면을 한 번 누르거나 버튼을 누르세요." : "구글 드라이브에 연결해 주세요.", true);
       }
       if (e.data && e.data.type === "drive-warm") warmProgress(e.data);
+      if (e.data && e.data.type === "drive-status") {
+        const st = document.getElementById("dvStatus"), d = e.data;
+        if (st) st.textContent = `앱 버전 ${d.version} · 그림 목록 썸네일 ${d.thumbs.toLocaleString()} / 페이지 ${d.pages.toLocaleString()}`
+          + (d.done ? " · 준비됨" : d.err ? ` · 받기 실패: ${d.err} (잠시 뒤 다시 시도)` : " · 준비 중");
+      }
     });
     // 그림 목록 받기(처음 한 번)가 끝날 때까지, 화면이 켜져 있으면 15초마다 서비스 워커를 깨워 이어서 받게 함
+    if (navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage({ type: "drive-warm" });   // 열자마자 시작
     const keep = setInterval(() => {
       if (warmFinished) return clearInterval(keep);
       if (document.visibilityState === "visible" && navigator.serviceWorker.controller)

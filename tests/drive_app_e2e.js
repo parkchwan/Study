@@ -15,6 +15,7 @@ const T = 20000;
       localStorage.setItem("drive_cfg", JSON.stringify({ cid: "test.apps.googleusercontent.com", api, gis: app + "mockgis.js" }));
   }, [API, APP]);
   const out = {};
+  if (process.env.DEBUG) await ctx.addInitScript(() => navigator.serviceWorker && navigator.serviceWorker.addEventListener("message", e => { if (e.data && e.data.type === "dbg") console.log("SWDBG " + e.data.msg); }));
   const st = () => p.textContent("#status");
   try {
     await p.goto(APP);
@@ -67,6 +68,17 @@ const T = 20000;
     await p.reload();
     out.at = 6; await p.waitForFunction(() => /시각자료 페이지 2/.test(document.getElementById("status").textContent)
       && !/준비 중/.test(document.getElementById("status").textContent), null, { timeout: T });
+    // 예전 버전처럼 '다 받음' 표시는 남았는데 목록이 사라진 경우 → 처음부터 다시 전부 받고 그림이 떠야 함
+    await p.evaluate(api => fetch(api + "/__mark2").catch(() => {}), API);
+    await p.evaluate(() => navigator.serviceWorker.controller.postMessage({ type: "drive-cfg" }));
+    await p.fill("#q", "그림");
+    out.at = "relist"; await p.waitForFunction(() => [...document.querySelectorAll(".card img")].filter(i => i.complete && i.naturalWidth > 0).length >= 2, null, { timeout: T });
+    out.status = await p.evaluate(() => new Promise(ok => {
+      let last = null;
+      navigator.serviceWorker.addEventListener("message", e => { if (e.data.type === "drive-status") { last = e.data; if (last.done || last.err) ok(last); } });
+      const iv = setInterval(() => navigator.serviceWorker.controller.postMessage({ type: "drive-status" }), 300);
+      setTimeout(() => { clearInterval(iv); ok(last || { timeout: true }); }, 8000);
+    }));
     await p.fill("#q", "베이크");
     await p.press("#q", "Enter");
     out.at = 7; await p.waitForSelector(".card img", { timeout: T });
