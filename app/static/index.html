@@ -167,7 +167,7 @@ const KINDS = { "": "전체", figure: "그림", table: "표", flowchart: "플로
                 diagram: "다이어그램", photo: "사진", screenshot: "스크린샷", handwriting: "필기", text: "본문" };
 const $ = id => document.getElementById(id);
 let state = { q: "", kind: "", results: [], cur: -1, byKind: {} };
-const prefetched = new Set();
+const prefetched = new Map();      // page_key → 미리 받아 둔 큰 그림 (다 받았으면 썸네일 없이 바로 보여 줌)
 
 function esc(s) { return String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
 
@@ -292,6 +292,7 @@ function showResults(results, keepWeak) {
   if (wl) wl.onclick = e => { e.preventDefault(); weakShown = !weakShown; showResults(lastAll, true); };
   $("grid").innerHTML = ""; shown = 0;
   renderMore();
+  if (state.q && state.results.length) prefetch(0);        // 검색이 끝나면 첫 결과의 큰 그림을 미리 → 누르면 바로 큰 화면
 }
 let semTimer;
 
@@ -303,14 +304,14 @@ $("more").onclick = renderMore;
 // 마우스를 올리면 전체 페이지 이미지를 미리 받아둠 → 클릭 시 즉시 표시
 function prefetch(i) {
   const p = state.results[i]; if (!p || prefetched.has(p.page_key)) return;
-  prefetched.add(p.page_key); const im = new Image(); im.src = imgUrl("pages", p);
+  const im = new Image(); im.src = imgUrl("pages", p); prefetched.set(p.page_key, im);
 }
 // 쪽을 열면 뒤 2쪽(+ 앞 1쪽)을 미리 받아 둠 → '뒤 쪽 / 앞 쪽'을 누르면 바로 뜸
 function prefetchDoc(p, n) {
   if (!p || !DATA) return;
   for (const d of [1, 2, -1]) {
     const k = pageImg(p, n + d);
-    if (k && !prefetched.has(k.page_key)) { prefetched.add(k.page_key); const im = new Image(); im.src = imgUrl("pages", k); }
+    if (k && !prefetched.has(k.page_key)) { const im = new Image(); im.src = imgUrl("pages", k); prefetched.set(k.page_key, im); }
   }
 }
 $("grid").addEventListener("mouseover", e => { const c = e.target.closest(".card"); if (c) prefetch(+c.dataset.i); });
@@ -323,7 +324,9 @@ function openViewer(i) {
   state.cur = i; doc.p = p; doc.page = p.page_no;
   const t0 = performance.now();
   const img = $("vimg"); img.hidden = false; $("vcanvas").hidden = true; img.onerror = null;
-  img.src = imgUrl("thumbs", p);                       // 캐시된 썸네일을 먼저 보여주고
+  const pre = prefetched.get(p.page_key);
+  // 미리 받아 둔 큰 그림이면 썸네일 없이 곧바로, 아니면 썸네일을 먼저 보여 주고 큰 그림이 오면 바꿈
+  img.src = pre && pre.complete && pre.naturalWidth ? imgUrl("pages", p) : imgUrl("thumbs", p);
   const full = new Image();
   full.onload = () => { if (state.cur === i) { img.src = full.src;
     $("vtime").textContent = `페이지 표시: ${((performance.now() - t0) / 1000).toFixed(2)}초`; } };
@@ -351,7 +354,7 @@ function openViewer(i) {
      <div class="kw">분석: ${esc(it.source)}</div></div>`).join("");
   $("viewer").classList.add("open");
   $("stage").scrollTop = 0;
-  prefetch(i + 1); prefetch(i - 1); prefetchDoc(p, p.page_no);
+  prefetch(i + 1); prefetch(i + 2); prefetch(i - 1); prefetchDoc(p, p.page_no);   // 다음 결과 2개·이전 1개도 미리
 }
 function closeViewer() { $("viewer").classList.remove("open"); state.cur = -1; }
 $("close").onclick = closeViewer;
