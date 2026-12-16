@@ -192,7 +192,7 @@ function fitQ() {
 $("q").addEventListener("mousedown", e => {        // 모서리를 잡고 끄는 경우
   const r = $("q").getBoundingClientRect(); if (e.clientX > r.right - 20 && e.clientY > r.bottom - 20) qManual = true;
 });
-$("q").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); clearTimeout(timer); state.q = $("q").value.trim(); remember(state.q); search(); } });
+$("q").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); clearTimeout(timer); state.q = $("q").value.trim(); remember(state.q); search(true); } });
 $("q").addEventListener("input", fitQ);
 $("q").oninput = () => { clearTimeout(timer); timer = setTimeout(() => { state.q = $("q").value.trim(); search(); }, 150);
   clearTimeout(histTimer); histTimer = setTimeout(() => remember($("q").value), 2500); renderHist(); };
@@ -223,7 +223,7 @@ $("hist").onclick = e => {
   if (del !== undefined) { const h = loadHist(); h.splice(+del, 1); saveHist(h); renderHist(); return; }
   const chip = e.target.closest(".h"); if (!chip) return;
   const q = loadHist()[+chip.dataset.i]; if (!q) return;
-  $("q").value = q; state.q = q; qManual = false; fitQ(); remember(q); search(); $("q").blur(); $("hist").hidden = true;
+  $("q").value = q; state.q = q; qManual = false; fitQ(); remember(q); search(true); $("q").blur(); $("hist").hidden = true;
 };
 $("q").addEventListener("focus", renderHist);
 $("q").addEventListener("blur", () => setTimeout(renderHist, 150));
@@ -250,7 +250,7 @@ function renderMore() {
   $("more").hidden = shown >= state.results.length;
   $("more").textContent = `더 보기 (${state.results.length - shown}개 남음)`;
 }
-function search() {
+function search(now) {          // now: 엔터 등으로 검색을 확정함 → AI 정밀 검색을 기다리지 않고 바로
   const my = ++seq;
   if (!DATA) return;
   showResults(rank(state.q, state.kind, null));          // 1) 글자·동의어 검색 → 즉시 표시
@@ -271,7 +271,7 @@ function search() {
       if (!base && EMB) { const qv = await queryVector(state.q); if (my !== seq) return; if (qv) base = rank(state.q, state.kind, qv); }
       const rr = await aiRerank(state.q, base || rank(state.q, state.kind, null), my);
       if (rr && my === seq) showResults(rr);
-    }, 1500);
+    }, now ? 0 : 1200);
 }
 let aiTimer;
 let weakShown = false, lastAll = [];
@@ -285,7 +285,7 @@ function showResults(results, keepWeak) {
         exa = results.filter(p => p._exact).length;
   $("count").innerHTML = !state.q ? (results.length ? `전체 ${results.length}쪽` : "") : results.length
     ? (exa ? `✅ 정확히 일치 ${exa}쪽 · ` : "")
-      + (ai ? `🎯 ${esc(rrUsed || "AI")}가 고른 결과 ${ai}쪽` : `관련 높은 결과 ${strong.length - exa}쪽${sem ? ` (뜻이 비슷한 결과 ${sem}쪽 포함)` : ""}`)
+      + (ai ? `🎯 ${esc(rrUsed || "AI")}가 고른 결과 ${ai}쪽${rrSec ? ` (${rrSec}초)` : ""}` : `관련 높은 결과 ${strong.length - exa}쪽${sem ? ` (뜻이 비슷한 결과 ${sem}쪽 포함)` : ""}`)
       + (weak ? ` · <a href="#" id="weakLink">${weakShown ? "관련도 낮은 결과 숨기기" : `관련도 낮은 결과 ${weak}쪽 더 보기`}</a>` : "")
     : "";
   const wl = document.getElementById("weakLink");
@@ -681,7 +681,12 @@ const RR_AIS = { "claude-sonnet-5-5": "Claude Sonnet 5.5", "claude-haiku-5-5": "
 function rrAi() { let v = ""; try { v = localStorage.getItem("rr_ai") || ""; } catch (e) {} return RR_AIS[v] ? v : "claude-sonnet-5-5"; }
 function claudeKey() { try { return localStorage.getItem("claude_key") || ""; } catch (e) { return ""; } }
 function claudeOk() { return rrAi() !== "gemini" && !!claudeKey(); }
-let rrUsed = "", claudeErr = "";
+let rrUsed = "", claudeErr = "", rrSec = "";
+// 시간 제한이 있는 요청 (AI 서버가 늦으면 기다리지 않고 일반 결과로)
+function tfetch(url, opts, ms) {
+  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), ms);
+  return fetch(url, { ...opts, signal: ctl.signal }).finally(() => clearTimeout(t));
+}
 function aiOn() { try { return aiAvail() && localStorage.getItem("ai_precise") === "1"; } catch (e) { return false; } }
 function aiButton() {
   $("camBtn").hidden = !(DATA && DATA.meta.ai && (DATA.meta.ai.photo || (STATIC_MODE && getKey())));   // 사진 읽기는 Gemini
@@ -726,13 +731,18 @@ const RR_SCHEMA = { type: "object", properties: { order: { type: "array", items:
 async function claudeRerank(q, texts, model, key) {
   const headers = { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2026-10-21",
                     "anthropic-dangerous-direct-browser-access": "true" };
-  const body = { model, max_tokens: 4000, messages: [{ role: "user", content: rerankPrompt(q, texts) }],
+  const body = { model, max_tokens: 2000, messages: [{ role: "user", content: rerankPrompt(q, texts) }],
                  output_config: { effort: "low", format: { type: "json_schema", schema: RR_SCHEMA } } };
+  // 속도: 고르기만 하면 되는 일이라 생각 단계를 끔 (Sonnet 5.5는 between_tools, Haiku는 disabled, Opus 5.5는 끌 수 없어 effort low)
+  if (model === "claude-sonnet-5-5") body.thinking = { type: "between_tools" };
+  else if (model === "claude-haiku-5-5") body.thinking = { type: "disabled" };
   if (model !== "claude-haiku-5-5") {           // 안전 판단으로 거절되면 같은 요청을 다른 모델이 이어서 처리
     headers["anthropic-beta"] = "server-side-fallback-2026-07-01";
     body.fallbacks = "default";
   }
-  const r = await fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers, body: JSON.stringify(body) });
+  let r;
+  try { r = await tfetch("https://api.anthropic.com/v1/messages", { method: "POST", headers, body: JSON.stringify(body) }, 20000); }
+  catch (e) { rrError = e.name === "AbortError" ? "클로드 응답이 20초 넘게 없음" : "클로드 연결 실패"; return null; }
   if (!r.ok) {
     let detail = ""; try { detail = ((await r.json()).error || {}).message || ""; } catch (e) {}
     rrError = ({ 401: "클로드 키가 맞지 않음", 403: "클로드 키 권한 없음", 402: "클로드 결제(충전) 확인 필요",
@@ -748,13 +758,17 @@ async function claudeRerank(q, texts, model, key) {
 }
 let rrError = "";
 // 한 모델이 사용 한도(429)·없음(404)·과부하(503)면 같은 계열의 다른 모델로 바꿔 시도 (모델마다 한도가 따로)
+let gemNames = null;                                       // 모델 목록은 한 번만 받아 둠
 async function rerankModels(key, first) {
   let saved = ""; try { saved = localStorage.getItem("rr_model2") || ""; } catch (e) {}
   const list = [saved].filter(Boolean);
   try {
-    const r = await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000", { headers: { "x-goog-api-key": key } });
-    if (r.ok) {
-      const names = ((await r.json()).models || [])
+    if (!gemNames) {
+      const r = await tfetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000", { headers: { "x-goog-api-key": key } }, 6000);
+      gemNames = r.ok ? ((await r.json()).models || []) : null;
+    }
+    if (gemNames) {
+      const names = gemNames
         .filter(m => (m.supportedGenerationMethods || []).includes("generateContent"))
         .map(m => m.name.replace(/^models\//, ""))
         .filter(n => /^gemini-[\d.]+-flash(-lite)?(-latest|-\d+)?$/.test(n));
@@ -765,7 +779,7 @@ async function rerankModels(key, first) {
     }
   } catch (e) {}
   if (list.length <= 1) list.push(first);
-  return [...new Set(list.filter(Boolean))].slice(0, 4);
+  return [...new Set(list.filter(Boolean))].slice(0, 3);
 }
 async function callRerank(q, texts) {
   const ai = DATA.meta.ai; rrError = ""; rrUsed = "";
@@ -783,13 +797,16 @@ async function callRerank(q, texts) {
   }
   const key = getKey(); if (!key) return null;
   const body = gen => JSON.stringify({ contents: [{ parts: [{ text: rerankPrompt(q, texts) }] }], generationConfig: gen });
-  for (const model of await rerankModels(key, ai.model)) {
+  for (const model of (await rerankModels(key, ai.model)).slice(0, 2)) {   // 모델 2개까지만 (오래 끌지 않게)
     const gen = { responseMimeType: "application/json", temperature: 0.1, maxOutputTokens: 2048,
       responseSchema: { type: "OBJECT", properties: { order: { type: "ARRAY", items: { type: "INTEGER" } } }, required: ["order"] },
-      thinkingConfig: { thinkingLevel: "low" } };
+      thinkingConfig: { thinkingLevel: "minimal" } };
     for (let t = 0; t < 2; t++) {
-      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-        method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": key }, body: body(gen) });
+      let r;
+      try {
+        r = await tfetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+          method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": key }, body: body(gen) }, 12000);
+      } catch (e) { rrError = e.name === "AbortError" ? "응답이 12초 넘게 없음" : "연결 실패"; break; }
       if (r.status === 400 && gen.thinkingConfig) { delete gen.thinkingConfig; continue; }
       if (!r.ok) {
         rrError = { 429: "사용 한도 초과", 404: "모델 없음", 503: "서버 바쁨", 403: "키 권한 없음", 402: "결제 확인 필요" }[r.status]
@@ -874,7 +891,7 @@ async function handleShare() {
   const direct = (P.get("q") || "").trim();       // 다른 앱(학습앱)에서 '?q=검색어' 링크로 열기
   if (!kind && direct) {
     history.replaceState(null, "", location.pathname);
-    $("q").value = direct; state.q = direct; qManual = false; fitQ(); remember(direct); search();
+    $("q").value = direct; state.q = direct; qManual = false; fitQ(); remember(direct); search(true);
     return;
   }
   if (!kind) return;
@@ -886,7 +903,7 @@ async function handleShare() {
     } catch (e) {}
   }
   const t = (P.get("text") || "").replace(/https?:\/\/\S+/g, "").trim();
-  if (t) { $("q").value = t; state.q = t; qManual = false; fitQ(); remember(t); search(); }
+  if (t) { $("q").value = t; state.q = t; qManual = false; fitQ(); remember(t); search(true); }
 }
 // 앱으로 설치(PWA): 설치하면 '공유' 메뉴에 나타남. https 또는 localhost에서만 가능
 let installEvt = null;
@@ -894,18 +911,23 @@ addEventListener("beforeinstallprompt", e => { e.preventDefault(); installEvt = 
 if ("serviceWorker" in navigator && isSecureContext) navigator.serviceWorker.register("sw.js").catch(() => {});
 const rrCache = new Map();
 async function aiRerank(q, results, my) {
-  const cands = results.filter(p => !p._exact).slice(0, 40);
+  const cands = results.filter(p => !p._exact).slice(0, 30);
   if (cands.length < 2) return null;
   const ck = `${rrAi()}|${q}|${state.kind}|${cands.map(p => p.page_key).join(",")}`;
   let order = rrCache.get(ck);
   if (!order) {
-    const prev = $("count").innerHTML; $("count").innerHTML = prev + " · 🎯 AI가 고르는 중…";
+    const prev = $("count").innerHTML, t0 = performance.now();
+    const who = claudeOk() && !DATA.meta.ai.rerank ? RR_AIS[rrAi()].replace(/^Claude /, "") : "AI";
+    const tick = () => { if (my === seq) $("count").innerHTML = prev + ` · 🎯 ${esc(who)}가 고르는 중… ${Math.round((performance.now() - t0) / 1000)}초`; };
+    tick(); const iv = setInterval(tick, 1000);
     try { order = await callRerank(q, cands.map(p => candText(p, q))); } catch (e) { order = null; }
+    clearInterval(iv);
+    rrSec = ((performance.now() - t0) / 1000).toFixed(1);
     if (my === seq && !order) $("count").innerHTML = prev + ` · AI 정밀 검색 실패${rrError ? `: ${esc(rrError)}` : ""} (일반 결과 표시)`;
     if (!order) return null;
     order = order.filter(i => Number.isInteger(i) && i >= 0 && i < cands.length);
     rrCache.set(ck, { order, used: rrUsed });
-  } else { rrUsed = order.used; order = order.order; }
+  } else { rrUsed = order.used; order = order.order; rrSec = ""; }
   const exact = results.filter(p => p._exact);                     // '정확히 일치'는 AI와 상관없이 맨 위 고정
   const ex = new Set(exact.map(p => p.page_key));
   order = order.filter(i => !ex.has(cands[i].page_key));
@@ -957,7 +979,7 @@ $("qzMix").onclick = () => { qzShuffle(); qzRender(); };
 $("qzText").onclick = () => {
   const it = QZ[qzOrder[qzI]]; if (!it) return;
   const q = qzTopic(it.q);
-  $("q").value = q; state.q = q; qManual = false; fitQ(); remember(q); search(); $("q").blur();
+  $("q").value = q; state.q = q; qManual = false; fitQ(); remember(q); search(true); $("q").blur();
   window.scrollTo({ top: 0, behavior: "smooth" });
 };
 { let x0 = null;                           // 손가락으로 밀어서 넘기기

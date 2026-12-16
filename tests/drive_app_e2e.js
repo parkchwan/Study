@@ -18,13 +18,13 @@ const T = 20000;
   const st = () => p.textContent("#status");
   try {
     await p.goto(APP);
-    await p.waitForFunction(() => document.getElementById("status").textContent.startsWith("⚠"), null, { timeout: T });
-    await p.waitForSelector("#dvBar #dvGo", { timeout: T });
+    out.at = 1; await p.waitForFunction(() => document.getElementById("status").textContent.startsWith("⚠"), null, { timeout: T });
+    out.at = 2; await p.waitForSelector("#dvBar #dvGo", { timeout: T });
     out.before = await st();
     out.banner = await p.textContent("#dvBar");
 
     await p.click("#dvGo");                                          // 처음 연결
-    await p.waitForFunction(() => /시각자료 페이지 2/.test(document.getElementById("status").textContent)
+    out.at = 3; await p.waitForFunction(() => /시각자료 페이지 2/.test(document.getElementById("status").textContent)
       && !/준비 중/.test(document.getElementById("status").textContent), null, { timeout: T });
     out.after = await st();
 
@@ -41,7 +41,7 @@ const T = 20000;
     });
     await p.evaluate(() => { localStorage.setItem("claude_key", "sk-ant-test"); localStorage.setItem("ai_precise", "1"); aiButton(); });
     await p.fill("#q", "그림");
-    await p.waitForFunction(() => /Sonnet 5\.5가 고른 결과/.test(document.getElementById("count").textContent), null, { timeout: T });
+    out.at = 4; await p.waitForFunction(() => /Sonnet 5\.5가 고른 결과/.test(document.getElementById("count").textContent), null, { timeout: T });
     const b0 = (seen[0] || {}).body || {}, h0 = (seen[0] || {}).headers || {};
     out.claude = { n: seen.length, model: b0.model, ver: h0["anthropic-version"], browser: h0["anthropic-dangerous-direct-browser-access"],
                    beta: h0["anthropic-beta"], fallbacks: b0.fallbacks, fmt: ((b0.output_config || {}).format || {}).type,
@@ -56,24 +56,35 @@ const T = 20000;
     await p.evaluate(() => { localStorage.setItem("ai_precise", "0"); aiButton(); });
     await p.unroute("https://api.anthropic.com/v1/messages");
 
+    // 그림 목록 받기(처음 한 번)가 끝나면 → 그 뒤로는 그림마다 이름 검색 없이 바로 받음, data.json 도 안 바뀌었으면 다시 안 받음
+    out.at = 5; await p.waitForFunction(() => new Promise(ok => {
+      const r = indexedDB.open("drive-index", 1);
+      r.onsuccess = () => { const st = r.result.transaction("kv").objectStore("kv"); const a = st.get("listed:img/thumbs"), b = st.get("listed:img/pages");
+        b.onsuccess = () => ok(!!(a.result && b.result)); };
+    }), null, { timeout: T, polling: 500 });
+    out.warmed = true;
+    await p.evaluate(api => fetch(api + "/__mark").catch(() => {}), API);
+    await p.reload();
+    out.at = 6; await p.waitForFunction(() => /시각자료 페이지 2/.test(document.getElementById("status").textContent)
+      && !/준비 중/.test(document.getElementById("status").textContent), null, { timeout: T });
     await p.fill("#q", "베이크");
     await p.press("#q", "Enter");
-    await p.waitForSelector(".card img", { timeout: T });
-    await p.waitForFunction(() => [...document.querySelectorAll(".card img")].some(i => i.complete && i.naturalWidth > 0), null, { timeout: T });
+    out.at = 7; await p.waitForSelector(".card img", { timeout: T });
+    out.at = 8; await p.waitForFunction(() => [...document.querySelectorAll(".card img")].some(i => i.complete && i.naturalWidth > 0), null, { timeout: T });
     out.cards = await p.locator(".card").count();
     out.thumbsOk = await p.evaluate(() => [...document.querySelectorAll(".card img")].filter(i => i.naturalWidth > 0).length);
 
     await p.click(".card");                                          // 페이지 크게 보기
-    await p.waitForFunction(() => { const i = document.getElementById("vimg"); return /img\/pages\//.test(i.src) && i.complete && i.naturalWidth > 0; }, null, { timeout: T });
+    out.at = 9; await p.waitForFunction(() => { const i = document.getElementById("vimg"); return /img\/pages\//.test(i.src) && i.complete && i.naturalWidth > 0; }, null, { timeout: T });
     out.pageOk = true;
 
     // 페이지 그림이 드라이브에 없는 쪽 → 원본 PDF에서 그 쪽을 그려 보여 줌
     await p.click("#close");
     await p.fill("#q", "CLT");
     await p.press("#q", "Enter");
-    await p.waitForFunction(() => document.querySelectorAll(".card").length > 0 && /CLT/.test(document.querySelector(".card").textContent), null, { timeout: T });
+    out.at = 10; await p.waitForFunction(() => document.querySelectorAll(".card").length > 0 && /CLT/.test(document.querySelector(".card").textContent), null, { timeout: T });
     await p.click(".card");
-    await p.waitForFunction(() => { const c = document.getElementById("vcanvas"); return !c.hidden && c.width > 0; }, null, { timeout: T });
+    out.at = 11; await p.waitForFunction(() => { const c = document.getElementById("vcanvas"); return !c.hidden && c.width > 0; }, null, { timeout: T });
     out.fallbackOk = true;
 
     out.range = await p.evaluate(async big => {                       // 원본 일부만 받기
@@ -106,11 +117,11 @@ const T = 20000;
     });
     if (process.env.DEBUG) await p.addInitScript(() => navigator.serviceWorker && navigator.serviceWorker.addEventListener("message", e => console.log("SWMSG " + JSON.stringify(e.data))));
     await p.reload();
-    await p.waitForFunction(() => /시각자료 페이지 2/.test(document.getElementById("status").textContent), null, { timeout: T });
+    out.at = 12; await p.waitForFunction(() => /시각자료 페이지 2/.test(document.getElementById("status").textContent), null, { timeout: T });
     out.offline = await st();
-    await p.waitForSelector("#dvBar", { timeout: T });
+    out.at = 13; await p.waitForSelector("#dvBar", { timeout: T });
     await p.click("#q");
-    await p.waitForFunction(() => (window.__gis || 0) >= 1, null, { timeout: T });
+    out.at = 14; await p.waitForFunction(() => (window.__gis || 0) >= 1, null, { timeout: T });
     out.renewed = await p.evaluate(() => window.__gis);
   } catch (e) {
     out.error = String(e && e.message || e);

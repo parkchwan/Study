@@ -153,6 +153,23 @@ const DRIVE = (() => {
     if (cfg.cid && tc && soon() && lsGet(CONNECTED) === "1" && Date.now() - lastAsk > 15000) ask();
   }
 
+  // 진행 표시: "🖼 그림 준비 중 3,000 / 26,050 (처음 한 번만)" → 끝나면 사라짐
+  let warmFinished = false;
+  function warmProgress(m) {
+    let el = document.getElementById("dvWarm");
+    if (m.done) { warmFinished = true; if (el) el.remove(); retryImages(); return; }
+    const total = (typeof DATA !== "undefined" && DATA && DATA.pages) ? DATA.pages.length * 2 : 0;
+    if (!el) {
+      ensureCss();
+      el = document.createElement("div"); el.id = "dvWarm";
+      el.style.cssText = "position:fixed;left:10px;bottom:calc(10px + env(safe-area-inset-bottom));z-index:40;padding:6px 10px;"
+        + "border-radius:8px;background:rgba(37,99,235,.92);color:#fff;font-size:13px;pointer-events:none";
+      document.body.appendChild(el);
+    }
+    const n = m.n.toLocaleString();
+    el.textContent = `🖼 그림 목록 준비 중 ${total ? `${n} / ${total.toLocaleString()}` : n} (처음 한 번만, 끝나면 그림이 바로 떠요)`;
+  }
+
   function retryImages() {
     for (const img of document.images) {
       if (img.complete && img.naturalWidth === 0 && /\/img\/(pages|thumbs)\//.test(img.src)) {
@@ -191,7 +208,14 @@ const DRIVE = (() => {
         tok = null;
         banner(lsGet(CONNECTED) === "1" ? "구글 연결 시간이 끝났어요. 화면을 한 번 누르거나 버튼을 누르세요." : "구글 드라이브에 연결해 주세요.", true);
       }
+      if (e.data && e.data.type === "drive-warm") warmProgress(e.data);
     });
+    // 그림 목록 받기(처음 한 번)가 끝날 때까지, 화면이 켜져 있으면 15초마다 서비스 워커를 깨워 이어서 받게 함
+    const keep = setInterval(() => {
+      if (warmFinished) return clearInterval(keep);
+      if (document.visibilityState === "visible" && navigator.serviceWorker.controller)
+        navigator.serviceWorker.controller.postMessage({ type: "drive-warm" });
+    }, 15000);
     addEventListener("pointerup", gesture, true);
     addEventListener("keydown", gesture, true);
     ensureCss();

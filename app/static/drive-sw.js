@@ -72,11 +72,24 @@ function saveIds() {
   if (idsTimer) return;
   idsTimer = setTimeout(async () => { idsTimer = 0; try { await kvSet("ids", Object.fromEntries(IDS)); } catch (e) {} }, 3000);
 }
+let findBusy = 0;
+const findWait = [];
 async function findOne(q) {
-  const p = new URLSearchParams({ q, fields: "files(id,name,size,mimeType)", pageSize: "10", orderBy: "modifiedTime desc" });
-  const r = await gapi("/files?" + p);
-  if (!r.ok) throw new Error("드라이브 검색 실패 " + r.status);
-  return ((await r.json()).files || [])[0] || null;
+  if (findBusy >= 8) await new Promise(ok => findWait.push(ok));
+  findBusy++;
+  try {
+    const p = new URLSearchParams({ q, fields: "files(id,name,size,mimeType)", pageSize: "10", orderBy: "modifiedTime desc" });
+    const r = await gapi("/files?" + p);
+    if (!r.ok) throw new Error("드라이브 검색 실패 " + r.status);
+    return ((await r.json()).files || [])[0] || null;
+  } finally {
+    findBusy--;
+    const next = findWait.shift(); if (next) next();
+  }
+}
+async function saveIdsNow() {
+  clearTimeout(idsTimer); idsTimer = 0;
+  try { await kvSet("ids", Object.fromEntries(IDS)); } catch (e) {}
 }
 async function siteRoot() {
   const m = await ids();
@@ -89,20 +102,22 @@ async function siteRoot() {
   saveIds();
   return f.id;
 }
-// base: "site"(데이터 폴더 기준) | "root"(내 드라이브 기준). segs: 경로 조각들
-async function resolve(base, segs) {
+// base: "site"(데이터 폴더 기준) | "root"(내 드라이브 기준). segs: 경로 조각들. folder: 마지막 조각도 폴더
+async function resolve(base, segs, folder = false) {
   const m = await ids(), key = base + ":" + segs.join("/");
   const hit = m.get(key);
   if (hit) return hit;
+  // 그림 목록을 이번에 다 받았으면 목록에 없는 그림은 '없음' (느린 이름 검색 없이 바로 → 화면이 원본 PDF로 대신 그림)
+  if (warmDone && base === "site" && segs[0] === "img" && segs.length === 3) return null;
   let parent = base === "site" ? await siteRoot() : "root";
   if (!parent) return null;
   for (let i = 0; i < segs.length; i++) {
     const k = base + ":" + segs.slice(0, i + 1).join("/");
     let f = m.get(k);
     if (!f) {
-      const last = i === segs.length - 1;
+      const file = i === segs.length - 1 && !folder;
       const x = await findOne(`${qs(parent)} in parents and name = ${qs(segs[i])} and trashed = false`
-                              + (last ? ` and mimeType != '${FOLDER}'` : ` and mimeType = '${FOLDER}'`));
+                              + (file ? ` and mimeType != '${FOLDER}'` : ` and mimeType = '${FOLDER}'`));
       if (!x) return null;
       f = { id: x.id, size: +x.size || 0 };
       m.set(k, f);
@@ -114,33 +129,52 @@ async function resolve(base, segs) {
 }
 function forget(base, segs) { if (IDS) { IDS.delete(base + ":" + segs.join("/")); saveIds(); } }
 
-// 그림 폴더 목록을 미리 한꺼번에 받아 둠 (그림마다 찾는 시간을 없앰). 두 번째부터는 새로 생긴 것만
-let warming = null;
+// 그림 폴더 목록을 미리 한꺼번에 받아 둠 (그림마다 이름으로 찾는 느린 검색을 없앰). 두 번째부터는 새로 생긴 것만.
+// 태블릿은 서비스 워커를 30초쯤 쉬면 멈추므로, 쪽마다 진행 위치를 저장해 두고 다음에 이어서 받음
+let warming = null, warmDone = false;
+async function tellClients(msg) {
+  for (const c of await self.clients.matchAll({ includeUncontrolled: true })) c.postMessage(msg);
+}
+async function listFolder(dir, counter) {
+  const f = await resolve("site", dir.split("/"), true);
+  if (!f) return false;
+  const mark = "listed:" + dir, partKey = "listing:" + dir;
+  const last = await kvGet(mark);
+  let part = await kvGet(partKey);
+  if (part && part.id !== f.id) part = null;
+  let q = `${qs(f.id)} in parents and trashed = false`;
+  const started = part ? part.started : new Date().toISOString();
+  if (!part && last && last.id === f.id)
+    q += ` and createdTime > ${qs(new Date(Date.parse(last.at) - 6 * 3600e3).toISOString().slice(0, 19))}`;
+  if (part) q = part.q;
+  const m = await ids();
+  let page = part ? part.token : "";
+  for (;;) {
+    const p = new URLSearchParams({ q, fields: "nextPageToken,files(id,name)", pageSize: "1000" });
+    if (page) p.set("pageToken", page);
+    const r = await gapi("/files?" + p);
+    if (r.status === 400 && page) { await kvSet(partKey, null); page = ""; continue; }   // 이어받기 표가 만료 → 처음부터
+    if (!r.ok) throw new Error("목록 " + r.status);
+    const j = await r.json();
+    for (const x of j.files || []) m.set(`site:${dir}/${x.name}`, { id: x.id, size: 0 });
+    counter.n += (j.files || []).length;
+    page = j.nextPageToken || "";
+    await saveIdsNow();
+    await kvSet(partKey, page ? { id: f.id, q, token: page, started } : null);
+    tellClients({ type: "drive-warm", n: counter.n, done: false });
+    if (!page) break;
+  }
+  await kvSet(mark, { id: f.id, at: started });
+  return true;
+}
 function warm() {
+  if (warmDone) return Promise.resolve();
   if (warming) return warming;
-  warming = (async () => {
-    for (const dir of ["img/thumbs", "img/pages"]) {
-      const segs = dir.split("/");
-      const f = await resolve("site", segs);
-      if (!f) continue;
-      const mark = "listed:" + dir, last = await kvGet(mark), started = new Date().toISOString();
-      let q = `${qs(f.id)} in parents and trashed = false`;
-      if (last && last.id === f.id) q += ` and createdTime > ${qs(new Date(Date.parse(last.at) - 6 * 3600e3).toISOString().slice(0, 19))}`;
-      const m = await ids();
-      let page = "";
-      do {
-        const p = new URLSearchParams({ q, fields: "nextPageToken,files(id,name,size)", pageSize: "1000" });
-        if (page) p.set("pageToken", page);
-        const r = await gapi("/files?" + p);
-        if (!r.ok) throw new Error("목록 " + r.status);
-        const j = await r.json();
-        for (const x of j.files || []) m.set(`site:${dir}/${x.name}`, { id: x.id, size: +x.size || 0 });
-        saveIds();
-        page = j.nextPageToken || "";
-      } while (page);
-      await kvSet(mark, { id: f.id, at: started });
-    }
-  })().catch(() => {}).finally(() => { setTimeout(() => { warming = null; }, 3 * 3600e3); });
+  const counter = { n: 0 };
+  warming = Promise.all(["img/thumbs", "img/pages"].map(d => listFolder(d, counter)))
+    .then(ok => { if (ok.every(Boolean)) { warmDone = true; tellClients({ type: "drive-warm", n: counter.n, done: true }); } })
+    .catch(() => {})
+    .finally(() => { if (!warmDone) setTimeout(() => { warming = null; }, 30000); });   // 실패하면 30초 뒤 다시
   return warming;
 }
 
@@ -163,16 +197,29 @@ async function serveData(url, segs) {
   const cache = await caches.open(DCACHE);
   const plain = url.origin + url.pathname;
   const key = plain + (url.searchParams.has("v") ? "?v=" + url.searchParams.get("v") : url.search);
-  const fresh = rel === "data.json" || rel === "questions.json";      // 늘 최신으로 (안 되면 받아 둔 것)
+  const fresh = rel === "data.json" || rel === "questions.json";      // 바뀌었으면 새로 (안 되면 받아 둔 것)
   if (!fresh) { const hit = await cache.match(key); if (hit) return hit; }
+  let mtime = "";
+  if (fresh) {                                                      // 드라이브 수정 시각만 먼저 확인 → 같으면 받아 둔 것
+    const hit = await cache.match(key);
+    try {
+      const f = await resolve("site", segs);
+      if (f) {
+        const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 6000);
+        const r = await gapi(`/files/${f.id}?fields=modifiedTime`, { signal: ctl.signal }).finally(() => clearTimeout(t));
+        if (r.ok) mtime = (await r.json()).modifiedTime || "";
+      }
+    } catch (e) { if (hit) return hit; }
+    if (hit && mtime && hit.headers.get("x-drive-mtime") === mtime) return hit;
+  }
   try {
     const r = await download("site", segs);
     if (r.ok) {
       const blob = await r.blob();
-      const resp = new Response(blob, { headers: { "Content-Type": ctype(rel), "Content-Length": String(blob.size) } });
+      const resp = new Response(blob, { headers: { "Content-Type": ctype(rel), "Content-Length": String(blob.size),
+                                                   "x-drive-mtime": mtime } });
       await cache.delete(plain, { ignoreSearch: true });              // 예전 버전 정리
       await cache.put(key, resp.clone());
-      if (rel === "data.json") warm();
       return resp;
     }
     const old = await cache.match(key, { ignoreSearch: true });
@@ -235,10 +282,12 @@ self.addEventListener("fetch", event => {
   try { segs = rel.split("/").map(decodeURIComponent); } catch (e) { return; }
   const job = segs[0] === "files" ? serveOriginal(req, segs.slice(1)) : serveData(url, segs);
   event.respondWith(job.catch(e => new Response(String(e && e.message || e), { status: e instanceof NeedAuth ? 401 : 502 })));
+  if (!warmDone) event.waitUntil(token().then(t => (t ? warm() : null)).catch(() => {}));
 });
 
 self.addEventListener("message", e => {
   const m = e.data || {};
-  if (m.type === "drive-token") { TOK = null; warm(); }
-  if (m.type === "drive-cfg") { CFG = null; IDS = new Map(); warming = null; kvSet("ids", {}).catch(() => {}); }
+  if (m.type === "drive-token") { TOK = null; e.waitUntil(warm()); }
+  if (m.type === "drive-warm") e.waitUntil(warm());              // 화면이 켜져 있는 동안 계속 이어서 받게
+  if (m.type === "drive-cfg") { CFG = null; IDS = new Map(); warming = null; warmDone = false; kvSet("ids", {}).catch(() => {}); }
 });

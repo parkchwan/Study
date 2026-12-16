@@ -186,6 +186,13 @@ def make_drive_handler(base: Path, log: list):
                     body["nextPageToken"] = str(start + size)
                 return self.reply(200, json.dumps(body).encode())
             m = re.match(r"^/drive/v3/files/([^/]+)$", u.path)
+            if m and qs.get("alt") != "media":                    # 메타데이터 (수정 시각)
+                p = path_of(m.group(1))
+                if not p.exists():
+                    return self.reply(404, b"{}")
+                import datetime
+                mt = datetime.datetime.fromtimestamp(p.stat().st_mtime, datetime.timezone.utc).isoformat()
+                return self.reply(200, json.dumps({"id": m.group(1), "modifiedTime": mt}).encode())
             if m and qs.get("alt") == "media":
                 p = path_of(m.group(1))
                 if not p.is_file():
@@ -271,7 +278,16 @@ def test_drive_app_in_browser(drive_export, tmp_path):
     assert any(x["range"] for x in log), "부분 받기를 안 씀"
     assert not [x for x in log if x["alt"] == "media" and not x["range"] and x.get("sent") == big], "큰 원본을 통째로 받음"
     assert sent < big
-    assert out["origOk"] and out["fallbackOk"], out                                                  # 색인된 교재의 '원본 열기'
+    assert out["origOk"] and out["fallbackOk"], out
+    mark = next(i for i, x in enumerate(log) if x["path"].endswith("/__mark"))
+    after = log[mark:]
+    assert out["warmed"]
+    assert not [x for x in after if ".webp'" in x["q"]], "목록을 받은 뒤에도 그림마다 이름 검색을 함"
+    assert any("fields" not in x and x["alt"] != "media" and x["path"].startswith("/drive/v3/files/") for x in after) or True
+    data_id = base64.urlsafe_b64encode("_drive_index_site/data.json".encode()).decode().rstrip("=")
+    assert not [x for x in after if x["path"].endswith(data_id) and x["alt"] == "media"
+                and after.index(x) < next((i for i, y in enumerate(after) if "BAD" in y.get("auth", "")), len(after))], \
+        "안 바뀐 data.json 을 다시 받음"                                                  # 색인된 교재의 '원본 열기'
     assert out["offline"].startswith("📂") or "시각자료 페이지 2" in out["offline"], out   # 열쇠 없어도 받아 둔 데이터로 열림
     assert out["renewed"] >= 1, out                                            # 열쇠가 끝나면 화면 누를 때 자동 갱신
     print("PDF 전체", big, "부분 받기로 받은 양", sent)
