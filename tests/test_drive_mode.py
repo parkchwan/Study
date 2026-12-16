@@ -284,7 +284,7 @@ def test_drive_app_in_browser(drive_export, tmp_path):
     mark2 = next(i for i, x in enumerate(log) if x["path"].endswith("/__mark2"))
     relist = [x for x in log[mark2:] if "in parents and trashed = false" in x["q"] and "name =" not in x["q"]]
     assert relist and all("createdTime" not in x["q"] for x in relist), "목록이 사라졌는데 처음부터 다시 받지 않음"
-    assert out["status"].get("version", "").startswith("r") and out["status"]["thumbs"] >= 2, json.dumps(out["status"])
+    assert out["status"].get("version", "").startswith("s") and out["status"]["thumbs"] >= 2, json.dumps(out["status"])
     after = log[mark:mark2]
     assert out["warmed"]
     assert not [x for x in after if ".webp'" in x["q"]], "목록을 받은 뒤에도 그림마다 이름 검색을 함"

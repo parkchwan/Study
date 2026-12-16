@@ -5,7 +5,7 @@
 //  - 원본 PDF: files/<내 드라이브 기준 경로> → 원본을 직접, 필요한 부분만(Range) 받음
 //  - 로그인 열쇠(1시간짜리)는 화면(drive.js)이 받아 IndexedDB 에 넣어 둠
 //  - 한 번 받은 그림·데이터는 기기에 저장 → 다음부터 바로, 인터넷이 끊겨도 보임
-const APP_VERSION = "r (2026-12-16)";                    // ☁ 설정 창에 보임 → 새 버전이 적용됐는지 확인용
+const APP_VERSION = "s (2026-12-16)";                    // ☁ 설정 창에 보임 → 새 버전이 적용됐는지 확인용
 const DRV_DEFAULT = "https://www.googleapis.com/drive/v3";
 const DCACHE = "drive-data-v1";
 const DATA_RE = /^(data\.json|questions\.json|text\.json|thesaurus\.json|embeddings\.bin|img\/(pages|thumbs)\/[^/]+\.webp|files\/.+)$/;
@@ -104,12 +104,12 @@ async function siteRoot() {
   return f.id;
 }
 // base: "site"(데이터 폴더 기준) | "root"(내 드라이브 기준). segs: 경로 조각들. folder: 마지막 조각도 폴더
-async function resolve(base, segs, folder = false) {
+async function resolve(base, segs, folder = false, force = false) {
   const m = await ids(), key = base + ":" + segs.join("/");
   const hit = m.get(key);
   if (hit) return hit;
   // 그림 목록을 이번에 다 받았으면 목록에 없는 그림은 '없음' (느린 이름 검색 없이 바로 → 화면이 원본 PDF로 대신 그림)
-  if (base === "site" && segs[0] === "img" && segs.length === 3 && folderDone[segs[1]]) return null;
+  if (!force && base === "site" && segs[0] === "img" && segs.length === 3 && folderDone[segs[1]]) return null;
   let parent = base === "site" ? await siteRoot() : "root";
   if (!parent) return null;
   for (let i = 0; i < segs.length; i++) {
@@ -202,7 +202,8 @@ const ctype = name => TYPES[(name.split(".").pop() || "").toLowerCase()] || "app
 
 async function download(base, segs, init) {
   for (let attempt = 0; attempt < 2; attempt++) {
-    const f = await resolve(base, segs);
+    // 두 번째는 '목록에 없음'으로 넘기지 말고 꼭 다시 찾음 (다시 만든 그림은 드라이브 번호가 바뀜)
+    const f = await resolve(base, segs, false, attempt > 0);
     if (!f) return new Response("드라이브에 아직 없어요", { status: 404 });
     const r = await gapi(`/files/${f.id}?alt=media`, init);
     if (r.status === 404 && attempt === 0) { forget(base, segs); continue; }     // 지우고 다시 올린 파일 → 다시 찾기
