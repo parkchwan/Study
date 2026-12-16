@@ -297,7 +297,8 @@ def test_drive_app_in_browser(drive_export, tmp_path):
     ranged = [x for x in log if x["alt"] == "media" and x["range"] and "aW1nL3BhY2tz" in x["path"]]
     assert ranged, "묶음에서 부분 받기를 안 함"
     st = out["status"]
-    assert st.get("version", "").startswith("t") and st["done"] and st["packs"] == 2 and st["packIds"] == 2, json.dumps(st)
+    assert st.get("version", "").startswith("u") and st["done"] and st["packs"] == 2 and st["packIds"] == 2, json.dumps(st)
+    assert st["stats"]["n"] >= 2 and st["stats"]["pack"] >= 1, json.dumps(st)        # 그림 통계: 묶음에서 받음
     after = log[mark:mark2]
     assert out["warmed"]
     assert not [x for x in after if ".webp'" in x["q"]], "목록을 받은 뒤에도 그림마다 이름 검색을 함"

@@ -5,7 +5,7 @@
 //  - 원본 PDF: files/<내 드라이브 기준 경로> → 원본을 직접, 필요한 부분만(Range) 받음
 //  - 로그인 열쇠(1시간짜리)는 화면(drive.js)이 받아 IndexedDB 에 넣어 둠
 //  - 한 번 받은 그림·데이터는 기기에 저장 → 다음부터 바로, 인터넷이 끊겨도 보임
-const APP_VERSION = "t (2026-12-16)";                    // ☁ 설정 창에 보임 → 새 버전이 적용됐는지 확인용
+const APP_VERSION = "u (2026-12-16)";                    // ☁ 설정 창에 보임 → 새 버전이 적용됐는지 확인용
 const DRV_DEFAULT = "https://www.googleapis.com/drive/v3";
 const DCACHE = "drive-data-v1";
 const DATA_RE = /^(data\.json|questions\.json|text\.json|thesaurus\.json|embeddings\.bin|img\/(pages|thumbs)\/[^/]+\.webp|files\/.+)$/;
@@ -235,7 +235,12 @@ async function packIndex() {
   })().finally(() => { packsLoading = null; });
   return packsLoading;
 }
-async function listPacks() {                               // 묶음 폴더 목록 (보통 요청 1번)
+let listingPacks = null;
+function listPacks() {                                     // 여러 그림이 동시에 불러도 목록은 한 번만
+  if (!listingPacks) listingPacks = listPacksNow().finally(() => { listingPacks = null; });
+  return listingPacks;
+}
+async function listPacksNow() {                            // 묶음 폴더 목록 (보통 요청 1번)
   const f = await resolve("site", ["img", "packs"], true);
   if (!f) return 0;
   const m = await ids();
@@ -298,6 +303,8 @@ async function serveData(url, segs) {
   const plain = url.origin + url.pathname;
   const key = plain + (url.searchParams.has("v") ? "?v=" + url.searchParams.get("v") : url.search);
   const fresh = rel === "data.json" || rel === "questions.json";      // 바뀌었으면 새로 (안 되면 받아 둔 것)
+  const im = /^img\/(thumbs|pages)\/(.+)\.webp$/.exec(rel);
+  if (im) return serveImage(cache, key, segs, im[1], im[2]);
   if (!fresh) { const hit = await cache.match(key); if (hit) return hit; }
   let mtime = "";
   if (fresh) {                                                      // 드라이브 수정 시각만 먼저 확인 → 같으면 받아 둔 것
@@ -313,10 +320,7 @@ async function serveData(url, segs) {
     if (hit && mtime && hit.headers.get("x-drive-mtime") === mtime) return hit;
   }
   try {
-    const im = /^img\/(thumbs|pages)\/(.+)\.webp$/.exec(rel);
-    let r = null;
-    if (im) r = await fromPack(im[1], im[2]).catch(e => { if (e instanceof NeedAuth) throw e; return null; });
-    if (!r) r = await download("site", segs);
+    const r = await download("site", segs);
     if (r.ok) {
       const blob = await r.blob();
       const resp = new Response(blob, { headers: { "Content-Type": ctype(rel), "Content-Length": String(blob.size),
@@ -331,6 +335,41 @@ async function serveData(url, segs) {
     const old = await cache.match(key, { ignoreSearch: true });       // 인터넷 끊김·로그인 필요 → 받아 둔 것
     if (old) return old;
     throw e;
+  }
+}
+
+// ── 그림 ── (태블릿에서 어디서 시간이 걸리는지 ☁ 상태 줄에 보여 줌)
+const STATS = { n: 0, cache: 0, pack: 0, file: 0, fail: 0, total: 0, max: 0, maxSrc: "", err: "" };
+function stat(src, ms, err) {
+  STATS.n++; STATS[src]++; STATS.total += ms;
+  if (ms > STATS.max) { STATS.max = ms; STATS.maxSrc = src; }
+  if (err) STATS.err = String(err).slice(0, 80);
+}
+const inflight = new Map();
+async function serveImage(cache, key, segs, kind, pageKey) {
+  const t0 = Date.now();
+  const hit = await cache.match(key);
+  if (hit) { stat("cache", Date.now() - t0); return hit; }
+  if (!inflight.has(key)) {                                 // 같은 그림을 여러 번 요청해도 드라이브에서는 한 번만
+    inflight.set(key, (async () => {
+      let r = null, src = "pack";
+      try { r = await fromPack(kind, pageKey); } catch (e) { if (e instanceof NeedAuth) throw e; STATS.err = "묶음: " + (e && e.message || e); }
+      if (!r) { src = "file"; r = await download("site", segs); }
+      if (!r.ok) return { resp: r, src: "fail" };
+      const blob = await r.blob();
+      const resp = new Response(blob, { headers: { "Content-Type": "image/webp", "Content-Length": String(blob.size) } });
+      cache.put(key, resp.clone()).catch(() => {});        // 저장은 기다리지 않음
+      return { resp, src };
+    })().finally(() => setTimeout(() => inflight.delete(key), 0)));
+  }
+  try {
+    const { resp, src } = await inflight.get(key);
+    stat(src, Date.now() - t0, src === "fail" ? `그림 ${resp.status}` : "");
+    return resp.clone();
+  } catch (e) {
+    stat("fail", Date.now() - t0, e && e.message || e);
+    if (e instanceof NeedAuth) throw e;
+    return new Response("", { status: 502 });
   }
 }
 
@@ -401,6 +440,6 @@ self.addEventListener("message", e => {
   if (m.type === "drive-status" && e.source)                 // ☁ 설정 창의 상태 줄 (+ 목록 받기도 깨움)
     e.waitUntil(Promise.all([ids().then(() => e.source.postMessage({ type: "drive-status", version: APP_VERSION,
       thumbs: countDir("img/thumbs"), pages: countDir("img/pages"), done: warmDone, err: warmErr,
-      packs: PACKS ? PACKS.packs.length : 0, packIds: countDir("img/packs") })),
+      packs: PACKS ? PACKS.packs.length : 0, packIds: countDir("img/packs"), stats: STATS })),
       warmIfToken()]));
 });
