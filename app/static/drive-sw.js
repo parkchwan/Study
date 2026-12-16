@@ -5,7 +5,7 @@
 //  - 원본 PDF: files/<내 드라이브 기준 경로> → 원본을 직접, 필요한 부분만(Range) 받음
 //  - 로그인 열쇠(1시간짜리)는 화면(drive.js)이 받아 IndexedDB 에 넣어 둠
 //  - 한 번 받은 그림·데이터는 기기에 저장 → 다음부터 바로, 인터넷이 끊겨도 보임
-const APP_VERSION = "v (2026-12-16)";                    // ☁ 설정 창에 보임 → 새 버전이 적용됐는지 확인용
+const APP_VERSION = "w (2026-12-16)";                    // ☁ 설정 창에 보임 → 새 버전이 적용됐는지 확인용
 const DRV_DEFAULT = "https://www.googleapis.com/drive/v3";
 const DCACHE = "drive-data-v1";
 const DATA_RE = /^(data\.json|questions\.json|text\.json|thesaurus\.json|embeddings\.bin|img\/(pages|thumbs)\/[^/]+\.webp|files\/.+)$/;
@@ -189,7 +189,14 @@ function warm() {
   warmErr = "";
   const counter = { n: 0 };
   // 그림 묶음이 있으면 묶음 폴더(수십 개)만 목록으로 받으면 끝. 없으면(예전 내보내기) 그림 폴더 전체 목록
-  const job = packIndex().then(P => (P.packs.length ? listPacks().then(n => { counter.n = n; return [true]; })
+  const job = packIndex().then(P => (P.packs.length ? listPacks().then(async n => {
+      counter.n = n;
+      const m = await ids();
+      let cut = 0;
+      for (const k of [...m.keys()]) if (k.startsWith("site:img/thumbs/") || k.startsWith("site:img/pages/")) { m.delete(k); cut++; }
+      if (cut) await saveIdsNow();
+      return [true];
+    })
     : Promise.all(["img/thumbs", "img/pages"].map(d => listFolder(d, counter)))));
   warming = job
     .then(ok => { if (ok.every(Boolean)) { warmDone = true; warmErr = ""; tellClients({ type: "drive-warm", n: counter.n, done: true }); } })
@@ -290,7 +297,7 @@ async function hedged(path, headers) {
     return gapi(path, { headers, signal: ctl.signal }).finally(() => clearTimeout(t));
   };
   const first = one();
-  const early = await Promise.race([first, new Promise(ok => setTimeout(() => ok(null), 2000))]).catch(() => null);
+  const early = await Promise.race([first, new Promise(ok => setTimeout(() => ok(null), 1500))]).catch(() => null);
   if (early) return early;
   STATS.hedged = (STATS.hedged || 0) + 1;
   const second = one();
@@ -472,7 +479,8 @@ self.addEventListener("message", e => {
   const m = e.data || {};
   const warmIfToken = () => token().then(t => (t && !warmDone ? warm() : null)).catch(() => {});
   if (m.type === "drive-token") { TOK = null; warming = null; e.waitUntil(warmIfToken()); }
-  if (m.type === "drive-warm") e.waitUntil(warmIfToken());       // 화면이 켜져 있는 동안 계속 이어서 받게
+  if (m.type === "drive-warm")                                   // 화면이 켜져 있는 동안 계속 이어서 받게 + 미리 준비
+    e.waitUntil(Promise.all([warmIfToken(), ids(), token().then(t => (t ? packIndex() : null)).catch(() => {})]));
   if (m.type === "drive-cfg") {
     CFG = null; IDS = new Map(); warming = null; warmDone = false;
     for (const k of Object.keys(folderDone)) delete folderDone[k];

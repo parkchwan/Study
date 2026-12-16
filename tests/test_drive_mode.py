@@ -302,7 +302,7 @@ def test_drive_app_in_browser(drive_export, tmp_path):
     ranged = [x for x in log if x["alt"] == "media" and x["range"] and "aW1nL3BhY2tz" in x["path"]]
     assert ranged, "묶음에서 부분 받기를 안 함"
     st = out["status"]
-    assert st.get("version", "").startswith("v") and st["done"] and st["packs"] == 2 and st["packIds"] == 2, json.dumps(st)
+    assert st.get("version", "").startswith("w") and st["done"] and st["packs"] == 2 and st["packIds"] == 2, json.dumps(st)
     assert st["stats"]["n"] >= 2 and st["stats"]["pack"] >= 1, json.dumps(st)        # 그림 통계: 묶음에서 받음
     assert st["stats"].get("hedged", 0) >= 1 and st["stats"]["max"] < 3800, json.dumps(st)   # 늦은 요청은 2초 뒤 다시 보내 먼저 온 것
     after = log[mark:mark2]

@@ -226,6 +226,10 @@ const DRIVE = (() => {
     });
     // 그림 목록 받기(처음 한 번)가 끝날 때까지, 화면이 켜져 있으면 15초마다 서비스 워커를 깨워 이어서 받게 함
     if (navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage({ type: "drive-warm" });   // 열자마자 시작
+    if (!document.querySelector('link[href="https://www.googleapis.com"]')) {   // 드라이브 서버와 미리 연결
+      const l = document.createElement("link"); l.rel = "preconnect"; l.href = "https://www.googleapis.com"; l.crossOrigin = "anonymous";
+      document.head.appendChild(l);
+    }
     const keep = setInterval(() => {
       if (warmFinished) return clearInterval(keep);
       if (document.visibilityState === "visible" && navigator.serviceWorker.controller)
