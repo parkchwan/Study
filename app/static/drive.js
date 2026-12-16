@@ -220,6 +220,7 @@ const DRIVE = (() => {
           + (d.done ? " · 준비됨" : d.err ? ` · 받기 실패: ${d.err} (잠시 뒤 다시 시도)` : " · 준비 중")
           + (d.stats && d.stats.n ? `\n그림 ${d.stats.n}장: 저장된 것 ${d.stats.cache} · 묶음 ${d.stats.pack} · 개별 ${d.stats.file} · 실패 ${d.stats.fail}`
              + ` · 평균 ${(d.stats.total / d.stats.n / 1000).toFixed(1)}초 · 가장 느림 ${(d.stats.max / 1000).toFixed(1)}초(${d.stats.maxSrc})`
+             + ` · 3초 넘음 ${d.stats.slow || 0}장` + (d.stats.hedged ? ` · 다시 요청 ${d.stats.hedged}번` : "")
              + (d.stats.err ? ` · 마지막 오류: ${d.stats.err}` : "") : "");
       }
     });

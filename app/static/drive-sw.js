@@ -5,7 +5,7 @@
 //  - 원본 PDF: files/<내 드라이브 기준 경로> → 원본을 직접, 필요한 부분만(Range) 받음
 //  - 로그인 열쇠(1시간짜리)는 화면(drive.js)이 받아 IndexedDB 에 넣어 둠
 //  - 한 번 받은 그림·데이터는 기기에 저장 → 다음부터 바로, 인터넷이 끊겨도 보임
-const APP_VERSION = "u (2026-12-16)";                    // ☁ 설정 창에 보임 → 새 버전이 적용됐는지 확인용
+const APP_VERSION = "v (2026-12-16)";                    // ☁ 설정 창에 보임 → 새 버전이 적용됐는지 확인용
 const DRV_DEFAULT = "https://www.googleapis.com/drive/v3";
 const DCACHE = "drive-data-v1";
 const DATA_RE = /^(data\.json|questions\.json|text\.json|thesaurus\.json|embeddings\.bin|img\/(pages|thumbs)\/[^/]+\.webp|files\/.+)$/;
@@ -57,7 +57,9 @@ async function gapi(path, init = {}) {
   const h = new Headers(init.headers || {});
   h.set("Authorization", "Bearer " + t);
   const base = ((await cfg()).api || DRV_DEFAULT).replace(/\/$/, "");
-  const r = await fetch(base + path, { ...init, headers: h });
+  // cache: "no-store" → 브라우저 자체 캐시를 거치지 않음. (거치면 같은 묶음 주소로 가는 요청을 크롬이 한 줄로 세워
+  // 하나씩 보내서, 앞 그림 하나가 늦으면 같은 책 그림이 전부 늦어짐. 받은 그림은 따로 저장하므로 문제 없음)
+  const r = await fetch(base + path, { ...init, headers: h, cache: "no-store" });
   if (r.status === 401) { TOK = null; notifyAuth(); throw new NeedAuth("구글 드라이브 연결 필요"); }
   return r;
 }
@@ -208,9 +210,20 @@ async function driveMtime(id) {
 }
 async function packIndex() {
   if (PACKS && Date.now() - packsAt < 10 * 60e3) return PACKS;
+  if (PACKS) { refreshPacks(); return PACKS; }             // 받아 둔 목록으로 바로, 새것인지는 뒤에서 확인
+  const cache = await caches.open(DCACHE);
+  const hit = await cache.match(packsKey());
+  if (hit) {                                                // 태블릿에 저장된 목록이 있으면 기다리지 않음
+    try { const j = await hit.json(); if (j && j.packs) { PACKS = j; packsAt = 0; refreshPacks(); return PACKS; } } catch (e) {}
+  }
+  await refreshPacks();                                     // 처음 한 번만 기다림
+  return PACKS || { packs: [], thumbs: {}, pages: {} };
+}
+const packsKey = () => new URL("img/packs.json", self.registration.scope).href;
+function refreshPacks() {
   if (packsLoading) return packsLoading;
   packsLoading = (async () => {
-    const cache = await caches.open(DCACHE), key = new URL("img/packs.json", self.registration.scope).href;
+    const cache = await caches.open(DCACHE), key = packsKey();
     const hit = await cache.match(key);
     let resp = null;
     try {
@@ -227,8 +240,11 @@ async function packIndex() {
         }
       }
     } catch (e) { resp = null; }
-    resp = resp || hit;
-    try { PACKS = resp ? await resp.json() : null; } catch (e) { PACKS = null; }
+    if (resp && resp !== hit) {
+      try { const j = await resp.json(); if (j && j.packs) PACKS = j; } catch (e) {}
+    } else if (!PACKS && hit) {
+      try { const j = await hit.json(); if (j && j.packs) PACKS = j; } catch (e) {}
+    }
     PACKS = PACKS && PACKS.packs ? PACKS : { packs: [], thumbs: {}, pages: {} };
     packsAt = Date.now();
     return PACKS;
@@ -264,6 +280,30 @@ async function packFile(name) {
   if (!m.get(key) && Date.now() - packsListedAt > 60000) await listPacks();
   return m.get(key) || resolve("site", ["img", "packs", name], false, true);
 }
+// 드라이브가 가끔 한 요청만 늦게 주는 경우 대비: 2초 안에 응답이 없으면 같은 요청을 하나 더 → 먼저 온 것 사용.
+// 한 요청이 10초를 넘기면 끊고 다음 것으로. (응답 머리글이 오면 '도착'으로 봄)
+async function hedged(path, headers) {
+  const ctls = [];
+  const one = () => {
+    const ctl = new AbortController(); ctls.push(ctl);
+    const t = setTimeout(() => ctl.abort(), 10000);
+    return gapi(path, { headers, signal: ctl.signal }).finally(() => clearTimeout(t));
+  };
+  const first = one();
+  const early = await Promise.race([first, new Promise(ok => setTimeout(() => ok(null), 2000))]).catch(() => null);
+  if (early) return early;
+  STATS.hedged = (STATS.hedged || 0) + 1;
+  const second = one();
+  try {
+    const { r, i } = await Promise.any([first.then(r => ({ r, i: 0 })), second.then(r => ({ r, i: 1 }))]);
+    ctls.forEach((c, j) => { if (j !== i) c.abort(); });      // 늦은 쪽은 끊음
+    return r;
+  } catch (e) {
+    const err = e && e.errors ? e.errors.find(x => x instanceof NeedAuth) : null;
+    throw err || new Error("그림 응답 없음");
+  }
+}
+
 // 묶음에서 그림 하나만 (Range). 묶음 목록에 없으면 null → 예전 방식(그림 파일)으로
 async function fromPack(kind, pageKey) {
   const P = await packIndex();
@@ -273,7 +313,7 @@ async function fromPack(kind, pageKey) {
   for (let attempt = 0; attempt < 2; attempt++) {
     const f = await packFile(name);
     if (!f) return null;
-    const r = await gapi(`/files/${f.id}?alt=media`, { headers: { Range: `bytes=${off}-${off + len - 1}` } });
+    const r = await hedged(`/files/${f.id}?alt=media`, { Range: `bytes=${off}-${off + len - 1}` });
     if (r.status === 404 && attempt === 0) { forget("site", ["img", "packs", name]); packsListedAt = 0; continue; }
     if (r.status === 206) return new Response(await r.blob(), { headers: { "Content-Type": "image/webp" } });
     if (r.ok) return new Response((await r.arrayBuffer()).slice(off, off + len), { headers: { "Content-Type": "image/webp" } });
@@ -343,6 +383,7 @@ const STATS = { n: 0, cache: 0, pack: 0, file: 0, fail: 0, total: 0, max: 0, max
 function stat(src, ms, err) {
   STATS.n++; STATS[src]++; STATS.total += ms;
   if (ms > STATS.max) { STATS.max = ms; STATS.maxSrc = src; }
+  if (ms > 3000) STATS.slow = (STATS.slow || 0) + 1;
   if (err) STATS.err = String(err).slice(0, 80);
 }
 const inflight = new Map();

@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from functools import partial
@@ -132,6 +133,7 @@ FOLDER = "application/vnd.google-apps.folder"
 
 
 def make_drive_handler(base: Path, log: list):
+    slow_once: list = []
     def fid(p: Path) -> str:
         rel = p.relative_to(base).as_posix()
         return "root" if rel == "." else base64.urlsafe_b64encode(rel.encode()).decode().rstrip("=")
@@ -166,7 +168,7 @@ def make_drive_handler(base: Path, log: list):
             u = urllib.parse.urlparse(self.path)
             qs = dict(urllib.parse.parse_qsl(u.query))
             log.append({"path": u.path, "q": qs.get("q", ""), "range": self.headers.get("Range"), "alt": qs.get("alt"),
-                        "auth": (self.headers.get("Authorization") or "")[-8:]})
+                        "auth": (self.headers.get("Authorization") or "")[-8:], "t": round(time.time() % 1000, 2)})
             if self.headers.get("Authorization") != "Bearer TESTTOKEN":
                 return self.reply(401, b'{"error":{"code":401}}')
             if u.path == "/drive/v3/files":
@@ -207,6 +209,9 @@ def make_drive_handler(base: Path, log: list):
                 rg = re.match(r"bytes=(\d+)-(\d*)", self.headers.get("Range") or "")
                 if rg:
                     a = int(rg.group(1)); b = int(rg.group(2)) if rg.group(2) else len(data) - 1
+                    if "/packs/" in p.as_posix() and not slow_once:      # 드라이브가 가끔 한 요청만 늦게 주는 경우
+                        slow_once.append(1)
+                        time.sleep(4)
                     log[-1]["sent"] = b - a + 1
                     return self.reply(206, data[a:b + 1], "application/octet-stream",
                                       {"Content-Range": f"bytes {a}-{b}/{len(data)}"})
@@ -297,8 +302,9 @@ def test_drive_app_in_browser(drive_export, tmp_path):
     ranged = [x for x in log if x["alt"] == "media" and x["range"] and "aW1nL3BhY2tz" in x["path"]]
     assert ranged, "묶음에서 부분 받기를 안 함"
     st = out["status"]
-    assert st.get("version", "").startswith("u") and st["done"] and st["packs"] == 2 and st["packIds"] == 2, json.dumps(st)
+    assert st.get("version", "").startswith("v") and st["done"] and st["packs"] == 2 and st["packIds"] == 2, json.dumps(st)
     assert st["stats"]["n"] >= 2 and st["stats"]["pack"] >= 1, json.dumps(st)        # 그림 통계: 묶음에서 받음
+    assert st["stats"].get("hedged", 0) >= 1 and st["stats"]["max"] < 3800, json.dumps(st)   # 늦은 요청은 2초 뒤 다시 보내 먼저 온 것
     after = log[mark:mark2]
     assert out["warmed"]
     assert not [x for x in after if ".webp'" in x["q"]], "목록을 받은 뒤에도 그림마다 이름 검색을 함"
