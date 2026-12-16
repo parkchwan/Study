@@ -292,7 +292,7 @@ function showResults(results, keepWeak) {
   if (wl) wl.onclick = e => { e.preventDefault(); weakShown = !weakShown; showResults(lastAll, true); };
   $("grid").innerHTML = ""; shown = 0;
   renderMore();
-  if (state.q && state.results.length) prefetch(0);        // 검색이 끝나면 첫 결과의 큰 그림을 미리 → 누르면 바로 큰 화면
+  if (state.q && state.results.length) { prefetch(0); prefetch(1); prefetch(2); }   // 검색이 끝나면 처음 3개 결과의 큰 그림을 미리 → 누르면 바로 큰 화면
 }
 let semTimer;
 
