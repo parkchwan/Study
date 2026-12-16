@@ -215,7 +215,8 @@ const DRIVE = (() => {
       if (e.data && e.data.type === "drive-warm") warmProgress(e.data);
       if (e.data && e.data.type === "drive-status") {
         const st = document.getElementById("dvStatus"), d = e.data;
-        if (st) st.textContent = `앱 버전 ${d.version} · 그림 목록 썸네일 ${d.thumbs.toLocaleString()} / 페이지 ${d.pages.toLocaleString()}`
+        if (st) st.textContent = `앱 버전 ${d.version} · ` + (d.packs ? `그림 묶음 ${d.packIds} / ${d.packs}`
+            : `그림 목록 썸네일 ${d.thumbs.toLocaleString()} / 페이지 ${d.pages.toLocaleString()}`)
           + (d.done ? " · 준비됨" : d.err ? ` · 받기 실패: ${d.err} (잠시 뒤 다시 시도)` : " · 준비 중");
       }
     });

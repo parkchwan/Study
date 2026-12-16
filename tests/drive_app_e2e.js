@@ -58,10 +58,11 @@ const T = 20000;
     await p.unroute("https://api.anthropic.com/v1/messages");
 
     // 그림 목록 받기(처음 한 번)가 끝나면 → 그 뒤로는 그림마다 이름 검색 없이 바로 받음, data.json 도 안 바뀌었으면 다시 안 받음
-    out.at = 5; await p.waitForFunction(() => new Promise(ok => {
-      const r = indexedDB.open("drive-index", 1);
-      r.onsuccess = () => { const st = r.result.transaction("kv").objectStore("kv"); const a = st.get("listed:img/thumbs"), b = st.get("listed:img/pages");
-        b.onsuccess = () => ok(!!(a.result && b.result)); };
+    out.at = 5; await p.waitForFunction(() => new Promise(ok => {     // 그림 묶음 목록 준비 끝
+      const h = e => { if (e.data && e.data.type === "drive-status") { navigator.serviceWorker.removeEventListener("message", h); ok(!!e.data.done); } };
+      navigator.serviceWorker.addEventListener("message", h);
+      navigator.serviceWorker.controller.postMessage({ type: "drive-status" });
+      setTimeout(() => ok(false), 2000);
     }), null, { timeout: T, polling: 500 });
     out.warmed = true;
     await p.evaluate(api => fetch(api + "/__mark").catch(() => {}), API);

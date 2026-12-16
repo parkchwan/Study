@@ -5,7 +5,7 @@
 //  - 원본 PDF: files/<내 드라이브 기준 경로> → 원본을 직접, 필요한 부분만(Range) 받음
 //  - 로그인 열쇠(1시간짜리)는 화면(drive.js)이 받아 IndexedDB 에 넣어 둠
 //  - 한 번 받은 그림·데이터는 기기에 저장 → 다음부터 바로, 인터넷이 끊겨도 보임
-const APP_VERSION = "s (2026-12-16)";                    // ☁ 설정 창에 보임 → 새 버전이 적용됐는지 확인용
+const APP_VERSION = "t (2026-12-16)";                    // ☁ 설정 창에 보임 → 새 버전이 적용됐는지 확인용
 const DRV_DEFAULT = "https://www.googleapis.com/drive/v3";
 const DCACHE = "drive-data-v1";
 const DATA_RE = /^(data\.json|questions\.json|text\.json|thesaurus\.json|embeddings\.bin|img\/(pages|thumbs)\/[^/]+\.webp|files\/.+)$/;
@@ -186,7 +186,10 @@ function warm() {
   if (warming) return warming;
   warmErr = "";
   const counter = { n: 0 };
-  warming = Promise.all(["img/thumbs", "img/pages"].map(d => listFolder(d, counter)))
+  // 그림 묶음이 있으면 묶음 폴더(수십 개)만 목록으로 받으면 끝. 없으면(예전 내보내기) 그림 폴더 전체 목록
+  const job = packIndex().then(P => (P.packs.length ? listPacks().then(n => { counter.n = n; return [true]; })
+    : Promise.all(["img/thumbs", "img/pages"].map(d => listFolder(d, counter)))));
+  warming = job
     .then(ok => { if (ok.every(Boolean)) { warmDone = true; warmErr = ""; tellClients({ type: "drive-warm", n: counter.n, done: true }); } })
     .catch(e => {
       if (e instanceof NeedAuth) return;                    // 로그인 전·열쇠 만료: 연결되면 다시 (drive-token)
@@ -194,6 +197,84 @@ function warm() {
     })
     .finally(() => { if (!warmDone) setTimeout(() => { warming = null; }, 5000); });   // 실패하면 5초 뒤부터 다시
   return warming;
+}
+
+// ── 그림 묶음: img/packs.json (그림 → 묶음 번호·위치·길이) + img/packs/*.bin ──
+let PACKS = null, packsAt = 0, packsLoading = null, packsListedAt = 0;
+async function driveMtime(id) {
+  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 6000);
+  try { const r = await gapi(`/files/${id}?fields=modifiedTime`, { signal: ctl.signal }); return r.ok ? ((await r.json()).modifiedTime || "") : ""; }
+  finally { clearTimeout(t); }
+}
+async function packIndex() {
+  if (PACKS && Date.now() - packsAt < 10 * 60e3) return PACKS;
+  if (packsLoading) return packsLoading;
+  packsLoading = (async () => {
+    const cache = await caches.open(DCACHE), key = new URL("img/packs.json", self.registration.scope).href;
+    const hit = await cache.match(key);
+    let resp = null;
+    try {
+      const f = await resolve("site", ["img", "packs.json"]);
+      if (f) {
+        const mtime = await driveMtime(f.id);
+        if (hit && mtime && hit.headers.get("x-drive-mtime") === mtime) resp = hit;
+        else {
+          const d = await download("site", ["img", "packs.json"]);
+          if (d.ok) {
+            resp = new Response(await d.blob(), { headers: { "Content-Type": "application/json", "x-drive-mtime": mtime } });
+            await cache.put(key, resp.clone());
+          }
+        }
+      }
+    } catch (e) { resp = null; }
+    resp = resp || hit;
+    try { PACKS = resp ? await resp.json() : null; } catch (e) { PACKS = null; }
+    PACKS = PACKS && PACKS.packs ? PACKS : { packs: [], thumbs: {}, pages: {} };
+    packsAt = Date.now();
+    return PACKS;
+  })().finally(() => { packsLoading = null; });
+  return packsLoading;
+}
+async function listPacks() {                               // 묶음 폴더 목록 (보통 요청 1번)
+  const f = await resolve("site", ["img", "packs"], true);
+  if (!f) return 0;
+  const m = await ids();
+  let page = "", n = 0;
+  do {
+    const p = new URLSearchParams({ q: `${qs(f.id)} in parents and trashed = false`, fields: "nextPageToken,files(id,name)", pageSize: "1000" });
+    if (page) p.set("pageToken", page);
+    const r = await gapi("/files?" + p);
+    if (!r.ok) throw new Error("묶음 목록 " + r.status);
+    const j = await r.json();
+    for (const x of j.files || []) m.set(`site:img/packs/${x.name}`, { id: x.id, size: 0 });
+    n += (j.files || []).length;
+    page = j.nextPageToken || "";
+  } while (page);
+  packsListedAt = Date.now();
+  await saveIdsNow();
+  return n;
+}
+async function packFile(name) {
+  const m = await ids(), key = `site:img/packs/${name}`;
+  if (!m.get(key) && Date.now() - packsListedAt > 60000) await listPacks();
+  return m.get(key) || resolve("site", ["img", "packs", name], false, true);
+}
+// 묶음에서 그림 하나만 (Range). 묶음 목록에 없으면 null → 예전 방식(그림 파일)으로
+async function fromPack(kind, pageKey) {
+  const P = await packIndex();
+  const e = (P[kind] || {})[pageKey];
+  if (!e) return null;
+  const name = P.packs[e[0]], off = e[1], len = e[2];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const f = await packFile(name);
+    if (!f) return null;
+    const r = await gapi(`/files/${f.id}?alt=media`, { headers: { Range: `bytes=${off}-${off + len - 1}` } });
+    if (r.status === 404 && attempt === 0) { forget("site", ["img", "packs", name]); packsListedAt = 0; continue; }
+    if (r.status === 206) return new Response(await r.blob(), { headers: { "Content-Type": "image/webp" } });
+    if (r.ok) return new Response((await r.arrayBuffer()).slice(off, off + len), { headers: { "Content-Type": "image/webp" } });
+    return null;
+  }
+  return null;
 }
 
 const TYPES = { json: "application/json", bin: "application/octet-stream", webp: "image/webp", pdf: "application/pdf",
@@ -232,7 +313,10 @@ async function serveData(url, segs) {
     if (hit && mtime && hit.headers.get("x-drive-mtime") === mtime) return hit;
   }
   try {
-    const r = await download("site", segs);
+    const im = /^img\/(thumbs|pages)\/(.+)\.webp$/.exec(rel);
+    let r = null;
+    if (im) r = await fromPack(im[1], im[2]).catch(e => { if (e instanceof NeedAuth) throw e; return null; });
+    if (!r) r = await download("site", segs);
     if (r.ok) {
       const blob = await r.blob();
       const resp = new Response(blob, { headers: { "Content-Type": ctype(rel), "Content-Length": String(blob.size),
@@ -316,6 +400,7 @@ self.addEventListener("message", e => {
   }
   if (m.type === "drive-status" && e.source)                 // ☁ 설정 창의 상태 줄 (+ 목록 받기도 깨움)
     e.waitUntil(Promise.all([ids().then(() => e.source.postMessage({ type: "drive-status", version: APP_VERSION,
-      thumbs: countDir("img/thumbs"), pages: countDir("img/pages"), done: warmDone, err: warmErr })),
+      thumbs: countDir("img/thumbs"), pages: countDir("img/pages"), done: warmDone, err: warmErr,
+      packs: PACKS ? PACKS.packs.length : 0, packIds: countDir("img/packs") })),
       warmIfToken()]));
 });

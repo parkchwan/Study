@@ -175,6 +175,60 @@ def _sync_originals(db: DB, dst: Path, keep: set[str]) -> None:
             d.unlink()
 
 
+def build_packs(img_dir: Path, keys: list[str]) -> dict:
+    """드라이브 방식: 그림을 책마다 묶음 파일 2개(썸네일 t-…, 페이지 p-…)로 합쳐 img/packs/ 에 두고,
+    그림마다 어느 묶음의 몇 번째 바이트에 있는지 img/packs.json 에 적음.
+
+    태블릿은 묶음 수십 개만 찾아 두면 그림마다 그 부분만 바로 받음 (그림 2만여 개를 하나씩 찾지 않아 빠름).
+    묶음 이름에 내용 표식이 들어 있어서, 바뀐 책의 묶음만 새로 쓰고 안 바뀐 책은 그대로 (드라이브가 다시 올리지 않음)."""
+    import hashlib
+    packs = img_dir / "packs"
+    packs.mkdir(parents=True, exist_ok=True)
+    stage = settings.data_dir / "stage"
+    stage.mkdir(parents=True, exist_ok=True)
+    by_file: dict[str, list[str]] = {}
+    for k in keys:
+        by_file.setdefault(k.rsplit("_", 1)[0], []).append(k)
+    names: list[str] = []
+    index: dict = {"v": 1, "packs": names, "thumbs": {}, "pages": {}}
+    keep: set[str] = set()
+    written = 0
+    for fid, ks in sorted(by_file.items()):
+        ks.sort(key=lambda k: int(k.rsplit("_", 1)[1]) if k.rsplit("_", 1)[1].isdigit() else 0)
+        for kind, src_dir, prefix in (("thumbs", settings.thumbs_dir, "t"), ("pages", settings.pages_dir, "p")):
+            files = [(k, src_dir / f"{k}.webp") for k in ks if (src_dir / f"{k}.webp").exists()]
+            if not files:
+                continue
+            h = hashlib.md5()
+            for k, f in files:
+                st = f.stat()
+                h.update(f"{k}:{st.st_size}:{int(st.st_mtime)}|".encode())
+            name = f"{prefix}-{fid}-{h.hexdigest()[:10]}.bin"
+            keep.add(name)
+            pi = len(names)
+            names.append(name)
+            off = 0
+            if not (packs / name).exists():
+                tmp = stage / name
+                with open(tmp, "wb") as out:
+                    for k, f in files:
+                        out.write(f.read_bytes())
+                shutil.copyfile(tmp, packs / name)
+                tmp.unlink()
+                written += 1
+            for k, f in files:
+                n = f.stat().st_size
+                index[kind][k] = [pi, off, n]
+                off += n
+    for old in packs.glob("*.bin"):
+        if old.name not in keep:
+            old.unlink()
+    tmp = stage / "packs.json"
+    tmp.write_text(json.dumps(index, separators=(",", ":")), encoding="utf-8")
+    shutil.copyfile(tmp, img_dir / "packs.json")
+    return {"packs": len(names), "written": written}
+
+
 def repair_renders(db: DB, keys: set[str]) -> int:
     """페이지 그림(webp)이 없어진 쪽을 원본에서 다시 그림 (폴더 정리·옮기기 중에 지워진 경우 등). 만든 수 반환."""
     import logging
@@ -257,6 +311,7 @@ def export_site(db: DB, out_dir: Path, api_budget_s: float | None = None) -> dic
     repaired = repair_renders(db, {p["page_key"] for p in pages})
     _sync_dir(settings.pages_dir, out_dir / "img" / "pages", keep)
     _sync_dir(settings.thumbs_dir, out_dir / "img" / "thumbs", keep)
+    packs = build_packs(out_dir / "img", [p["page_key"] for p in pages]) if drive else None
     if not drive:
         html = (STATIC / "index.html").read_text(encoding="utf-8")
         html = html.replace("const STATIC_MODE = false;", "const STATIC_MODE = true;", 1)
@@ -265,7 +320,7 @@ def export_site(db: DB, out_dir: Path, api_budget_s: float | None = None) -> dic
     if qs:                                      # 첫 화면의 '오늘의 기출' (없으면 이전 파일 유지 — NAS가 매일 갱신)
         (out_dir / "questions.json").write_text(dump(qs), encoding="utf-8")
     commit(tmp, "data.json")                    # 마지막에 교체 → 보는 중에도 깨지지 않음
-    res = {"dir": str(out_dir), "pages": len(pages), "site": settings.site_mode, "repaired": repaired}
+    res = {"dir": str(out_dir), "pages": len(pages), "site": settings.site_mode, "repaired": repaired, "packs": packs}
     if settings.api_export:                     # 학습 앱 연동 (검색 API·드라이브 내보내기·골격 생성용)
         from .apiexport import export_api
         res["api"] = export_api(db, out_dir, budget_s=api_budget_s)

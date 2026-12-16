@@ -56,6 +56,12 @@ def test_drive_mode_export(drive_export, tmp_path):
     assert config.settings.site_mode == "drive" and res["site"] == "drive"
     assert (site / "data.json").exists() and (site / "text.json").exists()
     assert not (site / "index.html").exists() and not (site / "files").exists()     # 화면·원본 복사 없음 (데이터만)
+    idx = json.loads((site / "img" / "packs.json").read_text(encoding="utf-8"))   # 그림 묶음: 책마다 썸네일·페이지 1개씩
+    assert len(idx["packs"]) == 2 and len(idx["thumbs"]) == 2 and len(idx["pages"]) == 2
+    for kind in ("thumbs", "pages"):
+        for key, (pi, off, n) in idx[kind].items():
+            blob = (site / "img" / "packs" / idx["packs"][pi]).read_bytes()[off:off + n]
+            assert blob == (site / "img" / kind / f"{key}.webp").read_bytes()
     assert not list(site.glob("*.tmp")) and (site / "embeddings.bin").exists() is not None   # 임시 파일을 드라이브에 안 둠
     assert len(list((site / "img" / "pages").glob("*.webp"))) == 2
     data = json.loads((site / "data.json").read_text(encoding="utf-8"))
@@ -241,6 +247,9 @@ def test_drive_app_in_browser(drive_export, tmp_path):
     data = json.loads((my / "_drive_index_site" / "data.json").read_text(encoding="utf-8"))
     k1 = next(pg[0] for pg in data["pages"] if pg[2] == 1)
     (my / "_drive_index_site" / "img" / "pages" / f"{k1}.webp").unlink()       # 드라이브에 안 올라간 페이지 그림
+    pj = my / "_drive_index_site" / "img" / "packs.json"
+    idx = json.loads(pj.read_text(encoding="utf-8")); idx["pages"].pop(k1)
+    pj.write_text(json.dumps(idx), encoding="utf-8")
     from app.driveapp import build
     app = build(tmp_path / "drive-app")
     (app / "mockgis.js").write_text(MOCK_GIS, encoding="utf-8")
@@ -282,9 +291,13 @@ def test_drive_app_in_browser(drive_export, tmp_path):
     assert out["origOk"] and out["fallbackOk"], out
     mark = next(i for i, x in enumerate(log) if x["path"].endswith("/__mark"))
     mark2 = next(i for i, x in enumerate(log) if x["path"].endswith("/__mark2"))
-    relist = [x for x in log[mark2:] if "in parents and trashed = false" in x["q"] and "name =" not in x["q"]]
-    assert relist and all("createdTime" not in x["q"] for x in relist), "목록이 사라졌는데 처음부터 다시 받지 않음"
-    assert out["status"].get("version", "").startswith("s") and out["status"]["thumbs"] >= 2, json.dumps(out["status"])
+    assert not [x for x in log if ".webp'" in x["q"] and k1 not in x["q"]], "그림마다 이름 검색을 함 (묶음을 안 씀)"
+    packs_id = base64.urlsafe_b64encode("_drive_index_site/img/packs".encode()).decode().rstrip("=")
+    assert any(f"'{packs_id}' in parents" in x["q"] for x in log[mark2:]), "설정 초기화 뒤 묶음 목록을 다시 안 받음"
+    ranged = [x for x in log if x["alt"] == "media" and x["range"] and "aW1nL3BhY2tz" in x["path"]]
+    assert ranged, "묶음에서 부분 받기를 안 함"
+    st = out["status"]
+    assert st.get("version", "").startswith("t") and st["done"] and st["packs"] == 2 and st["packIds"] == 2, json.dumps(st)
     after = log[mark:mark2]
     assert out["warmed"]
     assert not [x for x in after if ".webp'" in x["q"]], "목록을 받은 뒤에도 그림마다 이름 검색을 함"
