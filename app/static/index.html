@@ -305,6 +305,14 @@ function prefetch(i) {
   const p = state.results[i]; if (!p || prefetched.has(p.page_key)) return;
   prefetched.add(p.page_key); const im = new Image(); im.src = imgUrl("pages", p);
 }
+// 쪽을 열면 뒤 2쪽(+ 앞 1쪽)을 미리 받아 둠 → '뒤 쪽 / 앞 쪽'을 누르면 바로 뜸
+function prefetchDoc(p, n) {
+  if (!p || !DATA) return;
+  for (const d of [1, 2, -1]) {
+    const k = pageImg(p, n + d);
+    if (k && !prefetched.has(k.page_key)) { prefetched.add(k.page_key); const im = new Image(); im.src = imgUrl("pages", k); }
+  }
+}
 $("grid").addEventListener("mouseover", e => { const c = e.target.closest(".card"); if (c) prefetch(+c.dataset.i); });
 $("grid").addEventListener("touchstart", e => { const c = e.target.closest(".card"); if (c) prefetch(+c.dataset.i); }, { passive: true });
 $("grid").onclick = e => { const c = e.target.closest(".card"); if (c) openViewer(+c.dataset.i); };
@@ -343,7 +351,7 @@ function openViewer(i) {
      <div class="kw">분석: ${esc(it.source)}</div></div>`).join("");
   $("viewer").classList.add("open");
   $("stage").scrollTop = 0;
-  prefetch(i + 1); prefetch(i - 1);
+  prefetch(i + 1); prefetch(i - 1); prefetchDoc(p, p.page_no);
 }
 function closeViewer() { $("viewer").classList.remove("open"); state.cur = -1; }
 $("close").onclick = closeViewer;
@@ -385,7 +393,8 @@ async function showDocPage(n, fromPdf) {
   const known = fromPdf ? null : pageImg(p, n), img = $("vimg"), cv = $("vcanvas");
   if (known) {                                            // 색인된 쪽: 이미지로 즉시
     img.onerror = () => { img.onerror = null; if (doc.page === n && my === doc.busy) showDocPage(n, true); };   // 그림이 없으면 원본에서
-    img.src = imgUrl("pages", known); img.hidden = false; cv.hidden = true; return;
+    img.src = imgUrl("pages", known); img.hidden = false; cv.hidden = true;
+    prefetchDoc(p, n); return;
   }
   if (!(p.orig && /\.pdf$/i.test(p.orig))) return;
   try {                                                   // 색인 안 된 쪽: 원본 PDF에서 필요한 부분만 받아 그림
