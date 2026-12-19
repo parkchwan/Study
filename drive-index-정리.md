@@ -197,3 +197,27 @@ GEMINI_API_KEY=(본인 키 — 채팅에 붙여넣지 말 것)
 ## 9. 다른 대화에 붙여넣을 짧은 요약
 
 > 건축시공기술사 교재 검색 앱(drive-index)은 NAS 없이 돌아간다. PC가 교재를 색인해 `G:\내 드라이브\_drive_index_site`(앱 데이터)와 `건축시공기술사/_drive_index_export`(학습실용 JSONL·figs)에 내보내고, 구글 드라이브 프로그램이 올린다. 태블릿 앱은 https://grand-biscochitos-eba419.netlify.app (구글 로그인, drive.readonly)에서 드라이브를 직접 읽는다. 검색 링크는 `?q=검색어`. 매일 01:00 PC 작업 스케줄러가 `gemini/gem_input.json`의 새 문제만 골라 답안 골격을 `gemini/out/골격_NNN회.json`에 만들고 상태를 `gemini/_nas_status/last_run.json`에 남긴다. 현재 543문제(120~140회) 골격 완료, 교재 27개·11,825쪽 색인.
+
+---
+
+## 10. 새 PC로 옮기기
+
+핵심: **앱 폴더를 통째로 복사** (색인 결과 `data`와 설정 `.env`가 그 안에 있음 → 다시 색인·AI 비용 없음).
+태블릿 앱·넷리파이·구글 클라우드 설정은 PC와 상관없어서 그대로.
+
+**옛 PC에서**
+1. 앱 폴더(`E:\AI 작업\시각자료 색인\drive-index`)의 검은 창(start.bat)을 닫음
+2. 폴더를 통째로 외장하드/USB에 복사 (`.venv` 폴더는 빼도 됨 — 새 PC에서 자동으로 다시 만듦). `data`가 커서 시간이 걸림
+3. 밤 작업을 썼다면: 작업 스케줄러 → `drive-index nightly` → 사용 안 함 (두 PC가 같이 돌지 않게)
+
+**새 PC에서**
+1. **구글 드라이브 프로그램**(Google Drive for desktop) 설치·같은 계정 로그인 → 탐색기에 **G:** 드라이브와 `G:\내 드라이브`가 보이는지 확인
+   - 드라이브 글자가 G가 아니거나 폴더 이름이 `My Drive`(영문 윈도우)면 `.env`의 `EXPORT_DIR`, `DEFAULT_FOLDER`를 그 경로로 고침
+   - 경로가 옛 PC와 같아야 색인을 다시 안 함 (다르면 파일을 새로 처리 — AI 결과는 저장돼 있어 비용은 거의 없지만 시간이 걸림)
+2. **Python 3.10 이상** 설치 (설치 첫 화면에서 "Add python.exe to PATH" 체크)
+3. 복사해 온 앱 폴더를 원하는 곳에 둠 (예: 같은 `E:\AI 작업\시각자료 색인\drive-index`)
+4. `start.bat` 더블클릭 → 처음엔 프로그램 설치로 몇 분 → 브라우저에 앱이 뜨고 위쪽 숫자(시각자료 페이지 13,025)가 옛 PC와 같으면 성공
+   - 검은 창 위쪽에 `내보내는 곳: G:\내 드라이브\_drive_index_site · 방식: drive`가 나오는지 확인
+5. **내보내기** 한 번 → 문제없이 끝나면 완료
+6. (선택) 새 기출 골격을 밤마다 자동으로 만들려면 `register_nightly.bat` 더블클릭 (아니면 필요할 때 `nightly.bat`)
+7. 옛 PC의 앱 폴더는 새 PC가 잘 되는 걸 확인한 뒤 지움
