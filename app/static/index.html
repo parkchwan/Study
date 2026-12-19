@@ -24,6 +24,11 @@
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
   h1 { font-size: 17px; margin: 0 12px 0 0; }
   /* 검색 칸: 글이 길면 저절로 늘어나고(최대 6줄), 오른쪽 아래 모서리를 끌어 크기 조절 가능 */
+  /* 검색 칸 오른쪽 ✕: 검색어를 한 번에 지움 */
+  .qwrap { flex: 1; min-width: 180px; position: relative; display: flex; }
+  .qwrap textarea#q { padding-right: 44px; }
+  #qClear { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 32px; height: 32px; padding: 0;
+            border: 0; border-radius: 50%; background: var(--line); color: var(--muted); font-size: 15px; line-height: 32px; }
   textarea#q { flex: 1; min-width: 180px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px;
                background: var(--bg); color: var(--text); font: inherit; font-size: 15px; line-height: 1.4;
                resize: vertical; min-height: 40px; max-height: 60vh; overflow-y: auto; }
@@ -119,7 +124,8 @@
     <span class="status" id="status">불러오는 중…</span>
   </div>
   <div class="row">
-    <textarea id="q" rows="1" placeholder="검색: 예) 기온에 따른 강도, 타설 스피드, jsp, 필기한 단어"></textarea>
+    <div class="qwrap"><textarea id="q" rows="1" placeholder="검색: 예) 기온에 따른 강도, 타설 스피드, jsp, 필기한 단어"></textarea>
+      <button id="qClear" type="button" hidden title="검색어 지우기" aria-label="검색어 지우기">✕</button></div>
     <button id="camBtn" hidden title="문제를 찍거나 사진을 고르면 AI가 문제를 읽고 관련 자료를 찾아 줌 (1번에 약 2원)">📷 문제로 검색</button>
     <input id="camInput" type="file" accept="image/*" hidden>
     <button id="installBtn" hidden title="태블릿에 앱으로 설치하면 어느 화면에서든 '공유 → 시각자료 색인'으로 검색">📲 앱으로 설치</button>
@@ -185,7 +191,8 @@ let timer, seq = 0;
 // 검색 칸 높이를 내용에 맞춤 (사용자가 모서리로 직접 늘린 높이는 존중)
 let qManual = false;
 function fitQ() {
-  const t = $("q"); if (qManual) return;
+  const t = $("q"); $("qClear").hidden = !t.value;     // 글자가 있으면 ✕ 보이기 (검색어를 코드로 넣을 때도)
+  if (qManual) return;
   t.style.height = "auto";
   t.style.height = Math.min(t.scrollHeight + 2, parseFloat(getComputedStyle(t).lineHeight) * 6 + 22) + "px";
 }
@@ -194,6 +201,13 @@ $("q").addEventListener("mousedown", e => {        // 모서리를 잡고 끄는
 });
 $("q").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); clearTimeout(timer); state.q = $("q").value.trim(); remember(state.q); search(true); } });
 $("q").addEventListener("input", fitQ);
+// ✕ 버튼: 글자가 있을 때만 보이고, 누르면 검색어를 한 번에 지운 뒤 다시 입력할 수 있게 칸에 커서를 둠
+const qClearShow = () => { $("qClear").hidden = !$("q").value; };
+$("q").addEventListener("input", qClearShow);
+$("qClear").addEventListener("mousedown", e => e.preventDefault());       // 누르는 동안 검색 칸 포커스 유지
+$("qClear").onclick = () => {
+  clearTimeout(timer); $("q").value = ""; state.q = ""; qManual = false; fitQ(); qClearShow(); search(); $("q").focus(); renderHist();
+};
 $("q").oninput = () => { clearTimeout(timer); timer = setTimeout(() => { state.q = $("q").value.trim(); search(); }, 150);
   clearTimeout(histTimer); histTimer = setTimeout(() => remember($("q").value), 2500); renderHist(); };
 // ── 최근 검색어 (이 기기에만 저장) ──
@@ -338,13 +352,21 @@ function openViewer(i) {
   edgeState();
   // 원본 열기: NAS(또는 PC)에 복사된 원본 PDF를 해당 쪽으로. 없으면 Google Drive 링크
   const o = $("vorig"), base = STATIC_MODE ? "files/" : "/files/";
-  if (p.orig) {
+  const appTpl = DRIVE_MODE && typeof DRIVE !== "undefined" ? DRIVE.pdfApp : "";
+  o.target = "_blank";
+  if (p.orig && appTpl && /\.pdf$/i.test(p.orig)) {      // 설정한 PDF 앱으로 (☁ 설정의 '원본 열기 앱')
+    const rel = p.orig.split("/").map(decodeURIComponent).join("/");
+    if (/\{id\}/.test(appTpl)) DRIVE.fileId(rel);           // 누르기 전에 파일 ID를 미리 찾아 둠
+    o.href = "#"; o.removeAttribute("target"); o.hidden = false;
+    o.dataset.app = rel;
+  } else if (p.orig) {
+    delete o.dataset.app;
     const url = base + p.orig;
     o.href = /\.pdf$/i.test(p.orig)
       ? `pdf.html?${new URLSearchParams({ src: url, page: p.page_no, name: p.file_name })}` : url;
     o.hidden = false;
-  } else if (p.web_link) { o.href = p.web_link; o.hidden = false; }
-  else o.hidden = true;
+  } else if (p.web_link) { delete o.dataset.app; o.href = p.web_link; o.hidden = false; }
+  else { delete o.dataset.app; o.hidden = true; }
   $("vitems").innerHTML = (p.summary ? `<div class="item"><b>📌 ${esc(p.summary)}</b>
        <div class="concepts">${(p.concepts || []).map(c => `<span class="tag">${esc(c)}</span>`).join("")}</div>
        ${(p.questions || []).map(q => `<div class="kw">❓ ${esc(q)}</div>`).join("")}</div>` : "")
@@ -356,6 +378,17 @@ function openViewer(i) {
   $("stage").scrollTop = 0;
   prefetch(i + 1); prefetch(i + 2); prefetch(i - 1); prefetchDoc(p, p.page_no);   // 다음 결과 2개·이전 1개도 미리
 }
+// 원본 열기 → 다른 PDF 앱: 링크 형식의 {id} {page} {path} {name} 을 채워 엶 (지금 보고 있는 쪽으로)
+$("vorig").addEventListener("click", async e => {
+  const o = $("vorig"), rel = o.dataset.app;
+  if (!rel || typeof DRIVE === "undefined" || !DRIVE.pdfApp) return;
+  e.preventDefault();
+  const p = doc.p, tpl = DRIVE.pdfApp;
+  const id = /\{id\}/.test(tpl) ? await DRIVE.fileId(rel) : "";
+  if (/\{id\}/.test(tpl) && !id) { $("vsub").textContent = "원본 파일을 드라이브에서 찾지 못했어요"; return; }
+  location.href = tpl.replace(/\{id\}/g, encodeURIComponent(id)).replace(/\{page\}/g, String(doc.page || (p && p.page_no) || 1))
+    .replace(/\{path\}/g, encodeURIComponent(rel)).replace(/\{name\}/g, encodeURIComponent((p && p.file_name) || ""));
+});
 function closeViewer() { $("viewer").classList.remove("open"); state.cur = -1; }
 $("close").onclick = closeViewer;
 // 위쪽 버튼 = 같은 책 앞뒤 쪽, 양옆 큰 버튼·손가락 밀기 = 검색 결과 넘기기

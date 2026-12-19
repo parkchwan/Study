@@ -5,7 +5,7 @@
 //  - 원본 PDF: files/<내 드라이브 기준 경로> → 원본을 직접, 필요한 부분만(Range) 받음
 //  - 로그인 열쇠(1시간짜리)는 화면(drive.js)이 받아 IndexedDB 에 넣어 둠
 //  - 한 번 받은 그림·데이터는 기기에 저장 → 다음부터 바로, 인터넷이 끊겨도 보임
-const APP_VERSION = "w (2026-12-16)";                    // ☁ 설정 창에 보임 → 새 버전이 적용됐는지 확인용
+const APP_VERSION = "z (2026-12-19)";                    // ☁ 설정 창에 보임 → 새 버전이 적용됐는지 확인용
 const DRV_DEFAULT = "https://www.googleapis.com/drive/v3";
 const DCACHE = "drive-data-v1";
 const DATA_RE = /^(data\.json|questions\.json|text\.json|thesaurus\.json|embeddings\.bin|img\/(pages|thumbs)\/[^/]+\.webp|files\/.+)$/;
@@ -486,6 +486,9 @@ self.addEventListener("message", e => {
     for (const k of Object.keys(folderDone)) delete folderDone[k];
     kvSet("ids", {}).catch(() => {});
   }
+  if (m.type === "drive-id" && e.ports && e.ports[0])           // '원본 열기 앱'에 넘길 드라이브 파일 ID
+    e.waitUntil(resolve("root", String(m.rel || "").split("/").filter(Boolean))
+      .then(f => e.ports[0].postMessage({ id: f ? f.id : "" }), () => e.ports[0].postMessage({ id: "" })));
   if (m.type === "drive-status" && e.source)                 // ☁ 설정 창의 상태 줄 (+ 목록 받기도 깨움)
     e.waitUntil(Promise.all([ids().then(() => e.source.postMessage({ type: "drive-status", version: APP_VERSION,
       thumbs: countDir("img/thumbs"), pages: countDir("img/pages"), done: warmDone, err: warmErr,

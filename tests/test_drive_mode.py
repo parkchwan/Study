@@ -284,6 +284,11 @@ def test_drive_app_in_browser(drive_export, tmp_path):
     assert c["browser"] == "true" and c["beta"] == "server-side-fallback-2026-07-01" and c["fallbacks"] == "default", c
     assert c["fmt"] == "json_schema" and c["body"] and c["top"] is True, c        # 본문 일부까지 보냄, AI가 고른 쪽이 맨 위
     assert out["keybar"] == {"value": "claude-sonnet-5-5", "n": 4, "ckey": "클로드 키 바꾸기"}, out["keybar"]
+    assert out["clearBtn"] and out["cleared"], out                              # 검색어 ✕ 한 번에 지우기
+    book = "건축시공기술사/교재/목구조 교재.pdf"                                 # 원본 열기 → 설정한 PDF 앱 링크
+    book_id = base64.urlsafe_b64encode(book.encode()).decode().rstrip("=")
+    q_app = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(out["appUrl"]).query))
+    assert q_app == {"drive": book_id, "page": "1", "path": book}, out["appUrl"]
     assert out["cards"] >= 1 and out["thumbsOk"] >= 1, out                     # 검색 결과 그림이 드라이브에서 옴
     assert out["pageOk"], out                                                  # 페이지 크게 보기
     assert out["range"]["status"] == 206 and out["range"]["len"] == 100 and out["range"]["cr"].endswith("/" + str((my / "기타" / "큰 파일.pdf").stat().st_size))
@@ -302,7 +307,7 @@ def test_drive_app_in_browser(drive_export, tmp_path):
     ranged = [x for x in log if x["alt"] == "media" and x["range"] and "aW1nL3BhY2tz" in x["path"]]
     assert ranged, "묶음에서 부분 받기를 안 함"
     st = out["status"]
-    assert st.get("version", "").startswith("w") and st["done"] and st["packs"] == 2 and st["packIds"] == 2, json.dumps(st)
+    assert st.get("version", "").startswith("z") and st["done"] and st["packs"] == 2 and st["packIds"] == 2, json.dumps(st)
     assert st["stats"]["n"] >= 2 and st["stats"]["pack"] >= 1, json.dumps(st)        # 그림 통계: 묶음에서 받음
     assert st["stats"].get("hedged", 0) >= 1 and st["stats"]["max"] < 3800, json.dumps(st)   # 늦은 요청은 2초 뒤 다시 보내 먼저 온 것
     after = log[mark:mark2]

@@ -80,6 +80,9 @@ const DRIVE = (() => {
         <input id="dvCid" autocomplete="off" spellcheck="false" placeholder="1234567890-xxxx.apps.googleusercontent.com" value="${escH(cfg.cid || "")}"></label>
       <label>데이터 폴더 이름 <small>PC가 내보내는 내 드라이브 폴더 (보통 바꿀 필요 없음)</small>
         <input id="dvFolder" autocomplete="off" spellcheck="false" value="${escH(cfg.folder || "_drive_index_site")}"></label>
+      <label>원본 열기 앱 (선택) <small>비워 두면 이 앱 안의 PDF 보기로 열어요. 다른 PDF 앱으로 열려면 그 앱의 링크 형식을 넣으세요.
+        {id}=드라이브 파일 ID, {page}=쪽, {path}=내 드라이브 기준 경로, {name}=파일 이름. 예) fastpdf://open?drive={id}&page={page}</small>
+        <input id="dvPdfApp" autocomplete="off" spellcheck="false" placeholder="(비워 두면 기본 PDF 보기)" value="${escH(cfg.pdfApp || "")}"></label>
       <small>교재 파일은 이 기기와 선생님 구글 계정 사이에서만 오가요. 드라이브는 <b>읽기만</b> 하고 고치거나 지우지 않아요.</small>
       <small id="dvStatus" style="white-space:pre-line">상태 확인 중…</small>
       <div class="btns">
@@ -98,9 +101,10 @@ const DRIVE = (() => {
     };
     q("dvSave").onclick = async () => {
       const cid = q("dvCid").value.trim(), folder = q("dvFolder").value.trim() || "_drive_index_site";
+      const pdfApp = q("dvPdfApp").value.trim();
       if (!/\.apps\.googleusercontent\.com$/.test(cid)) { q("dvCid").focus(); q("dvCid").style.borderColor = "#dc2626"; return; }
       const reinit = cid !== cfg.cid;
-      await saveCfg({ ...cfg, cid, folder });
+      await saveCfg({ ...cfg, cid, folder, pdfApp });
       d.remove();
       if (reinit || !tc) { tc = null; try { await gis(); initClient(); } catch (e) { banner(e.message, false); return; } }
       ask();          // '저장' 누른 손길로 바로 로그인 창
@@ -250,5 +254,21 @@ const DRIVE = (() => {
     return true;       // 열쇠가 없어도 받아 둔 데이터가 있으면 바로 보여 줌
   }
 
-  return { boot, ask, setup, get token() { return tok; } };
+  // 내 드라이브 기준 경로 → 드라이브 파일 ID (서비스 워커가 찾아 줌, 한 번 찾으면 저장)
+  const idCache = new Map();
+  function fileId(rel) {
+    if (idCache.has(rel)) return idCache.get(rel);
+    const pr = new Promise(ok => {
+      const c = navigator.serviceWorker && navigator.serviceWorker.controller;
+      if (!c) return ok("");
+      const ch = new MessageChannel();
+      ch.port1.onmessage = e => ok((e.data && e.data.id) || "");
+      c.postMessage({ type: "drive-id", rel }, [ch.port2]);
+      setTimeout(() => ok(""), 15000);
+    }).then(id => { if (!id) idCache.delete(rel); return id; });
+    idCache.set(rel, pr);
+    return pr;
+  }
+  function setPdfApp(t) { cfg = { ...cfg, pdfApp: String(t || "").trim() }; lsSet(LS, JSON.stringify(cfg)); }
+  return { boot, ask, setup, fileId, setPdfApp, get pdfApp() { return cfg.pdfApp || ""; }, get token() { return tok; } };
 })();

@@ -80,6 +80,10 @@ const T = 20000;
       const iv = setInterval(() => navigator.serviceWorker.controller.postMessage({ type: "drive-status" }), 300);
       setTimeout(() => { clearInterval(iv); ok(last || { timeout: true }); }, 8000);
     }));
+    await p.fill("#q", "지울 글자");                       // ✕ 버튼: 한 번에 지우기
+    out.clearBtn = await p.isVisible("#qClear");
+    await p.click("#qClear");
+    out.cleared = (await p.inputValue("#q")) === "" && !(await p.isVisible("#qClear"));
     await p.fill("#q", "베이크");
     await p.press("#q", "Enter");
     out.at = 7; await p.waitForSelector(".card img", { timeout: T });
@@ -136,6 +140,16 @@ const T = 20000;
     await p.click("#q");
     out.at = 14; await p.waitForFunction(() => (window.__gis || 0) >= 1, null, { timeout: T });
     out.renewed = await p.evaluate(() => window.__gis);
+
+    // ☁ '원본 열기 앱'에 링크 형식을 넣으면 → 원본 열기가 그 앱 링크로 (드라이브 파일 ID·쪽 번호 채워서)
+    await p.evaluate(() => DRIVE.setPdfApp("https://pdfapp.test/open?drive={id}&page={page}&path={path}"));
+    await ctx.route("https://pdfapp.test/**", r => r.fulfill({ status: 200, contentType: "text/html", body: "ok" }));
+    await p.fill("#q", "CLT"); await p.press("#q", "Enter");
+    out.at = "app"; await p.waitForFunction(() => document.querySelectorAll(".card").length > 0, null, { timeout: T });
+    await p.click(".card");
+    const reqP = p.waitForRequest(r => r.url().startsWith("https://pdfapp.test/"), { timeout: T });
+    await p.click("#vorig");
+    out.appUrl = (await reqP).url();
   } catch (e) {
     out.error = String(e && e.message || e);
   }
