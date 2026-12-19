@@ -285,6 +285,11 @@ def test_drive_app_in_browser(drive_export, tmp_path):
     assert c["fmt"] == "json_schema" and c["body"] and c["top"] is True, c        # 본문 일부까지 보냄, AI가 고른 쪽이 맨 위
     assert out["keybar"] == {"value": "claude-sonnet-5-5", "n": 4, "ckey": "클로드 키 바꾸기"}, out["keybar"]
     assert out["clearBtn"] and out["cleared"], out                              # 검색어 ✕ 한 번에 지우기
+    f = out["fast"]                                                            # 빠른PDF intent 링크 (그 앱 대화가 정한 형식)
+    assert f["head"] and f["path"] == "A#1 + B 교재.pdf" and f["page"] == "574" and f["pages"] == "599", f
+    assert f["tail"] == ("scheme=fastpdf;package=kr.family.bookfinder;S.browser_fallback_url="
+                         + urllib.parse.quote("https://x.test/pdf.html?src=a&page=574", safe="-_.!~*'()") + ";end"), f
+    assert f["desktop"] is False, f                                            # 안드로이드가 아니면 앱 안 PDF 보기
     book = "건축시공기술사/교재/목구조 교재.pdf"                                 # 원본 열기 → 설정한 PDF 앱 링크
     book_id = base64.urlsafe_b64encode(book.encode()).decode().rstrip("=")
     q_app = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(out["appUrl"]).query))

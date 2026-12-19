@@ -27,6 +27,8 @@ const DRIVE = (() => {
 
   let cfg = (() => { try { return JSON.parse(lsGet(LS) || "{}") || {}; } catch (e) { return {}; } })();
   let tc = null, pending = false, lastAsk = 0, tok = null, onConnect = null, gisP = null;
+  // 원본 열기 방식: "" 앱 안 PDF 보기 | "fastpdf" 빠른PDF 앱 | "custom" 직접 넣은 링크 (예전 설정: 링크만 있으면 custom)
+  const pdfMode = () => (cfg.pdfMode != null ? cfg.pdfMode : (cfg.pdfApp ? "custom" : ""));
   const swCfg = () => ({ folder: cfg.folder || "_drive_index_site", api: cfg.api || "" });
   async function saveCfg(c) {
     const changed = JSON.stringify(swCfg()) !== JSON.stringify({ folder: c.folder || "_drive_index_site", api: c.api || "" });
@@ -80,9 +82,14 @@ const DRIVE = (() => {
         <input id="dvCid" autocomplete="off" spellcheck="false" placeholder="1234567890-xxxx.apps.googleusercontent.com" value="${escH(cfg.cid || "")}"></label>
       <label>데이터 폴더 이름 <small>PC가 내보내는 내 드라이브 폴더 (보통 바꿀 필요 없음)</small>
         <input id="dvFolder" autocomplete="off" spellcheck="false" value="${escH(cfg.folder || "_drive_index_site")}"></label>
-      <label>원본 열기 앱 (선택) <small>비워 두면 이 앱 안의 PDF 보기로 열어요. 다른 PDF 앱으로 열려면 그 앱의 링크 형식을 넣으세요.
-        {id}=드라이브 파일 ID, {page}=쪽, {path}=내 드라이브 기준 경로, {name}=파일 이름. 예) fastpdf://open?drive={id}&page={page}</small>
-        <input id="dvPdfApp" autocomplete="off" spellcheck="false" placeholder="(비워 두면 기본 PDF 보기)" value="${escH(cfg.pdfApp || "")}"></label>
+      <label>원본 열기 <small>"원본 열기"를 누르면 어디로 열지. 빠른PDF는 안드로이드 앱 v1.0.6부터 (없으면 웹에서 열림)</small>
+        <select id="dvPdfMode" style="padding:9px 10px;border:1px solid var(--line,#ccc);border-radius:8px;font-size:14px;background:var(--bg,#fff);color:inherit">
+          <option value=""${pdfMode() === "" ? " selected" : ""}>이 앱 안의 PDF 보기</option>
+          <option value="fastpdf"${pdfMode() === "fastpdf" ? " selected" : ""}>빠른PDF 앱 (kr.family.bookfinder)</option>
+          <option value="custom"${pdfMode() === "custom" ? " selected" : ""}>다른 앱 링크 직접 입력</option>
+        </select>
+        <input id="dvPdfApp" autocomplete="off" spellcheck="false" placeholder="링크 형식: {id} {page} {pages} {path} {name} {web}"
+          value="${escH(cfg.pdfApp || "")}" ${pdfMode() === "custom" ? "" : "hidden"}></label>
       <small>교재 파일은 이 기기와 선생님 구글 계정 사이에서만 오가요. 드라이브는 <b>읽기만</b> 하고 고치거나 지우지 않아요.</small>
       <small id="dvStatus" style="white-space:pre-line">상태 확인 중…</small>
       <div class="btns">
@@ -94,6 +101,7 @@ const DRIVE = (() => {
     if (navigator.serviceWorker && navigator.serviceWorker.controller)
       navigator.serviceWorker.controller.postMessage({ type: "drive-status" });
     const q = id => document.getElementById(id);
+    q("dvPdfMode").onchange = () => { q("dvPdfApp").hidden = q("dvPdfMode").value !== "custom"; };
     if (q("dvCancel")) q("dvCancel").onclick = () => d.remove();
     if (q("dvOut")) q("dvOut").onclick = async () => {
       try { if (tok && window.google) google.accounts.oauth2.revoke(tok.t, () => {}); } catch (e) {}
@@ -101,10 +109,10 @@ const DRIVE = (() => {
     };
     q("dvSave").onclick = async () => {
       const cid = q("dvCid").value.trim(), folder = q("dvFolder").value.trim() || "_drive_index_site";
-      const pdfApp = q("dvPdfApp").value.trim();
+      const pdfApp = q("dvPdfApp").value.trim(), pdfMode = q("dvPdfMode").value;
       if (!/\.apps\.googleusercontent\.com$/.test(cid)) { q("dvCid").focus(); q("dvCid").style.borderColor = "#dc2626"; return; }
       const reinit = cid !== cfg.cid;
-      await saveCfg({ ...cfg, cid, folder, pdfApp });
+      await saveCfg({ ...cfg, cid, folder, pdfApp, pdfMode });
       d.remove();
       if (reinit || !tc) { tc = null; try { await gis(); initClient(); } catch (e) { banner(e.message, false); return; } }
       ask();          // '저장' 누른 손길로 바로 로그인 창
@@ -269,6 +277,10 @@ const DRIVE = (() => {
     idCache.set(rel, pr);
     return pr;
   }
-  function setPdfApp(t) { cfg = { ...cfg, pdfApp: String(t || "").trim() }; lsSet(LS, JSON.stringify(cfg)); }
-  return { boot, ask, setup, fileId, setPdfApp, get pdfApp() { return cfg.pdfApp || ""; }, get token() { return tok; } };
+  function setPdfApp(t, mode) {
+    cfg = { ...cfg, pdfApp: String(t || "").trim(), pdfMode: mode != null ? mode : (t ? "custom" : "") };
+    lsSet(LS, JSON.stringify(cfg));
+  }
+  return { boot, ask, setup, fileId, setPdfApp, get pdfMode() { return pdfMode(); },
+           get pdfApp() { return pdfMode() === "custom" ? cfg.pdfApp || "" : ""; }, get token() { return tok; } };
 })();

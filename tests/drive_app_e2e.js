@@ -141,6 +141,14 @@ const T = 20000;
     out.at = 14; await p.waitForFunction(() => (window.__gis || 0) >= 1, null, { timeout: T });
     out.renewed = await p.evaluate(() => window.__gis);
 
+    // 빠른PDF 앱 링크 (안드로이드 intent): 파일 이름에 # + 공백이 있어도 값이 깨지지 않게
+    out.fast = await p.evaluate(() => {
+      const link = fastPdfLink({ file_name: "A#1 + B 교재.pdf", page_count: 599 }, 574, "https://x.test/pdf.html?src=a&page=574");
+      const [head, tail] = link.split("#Intent;");
+      const q = new URLSearchParams(head.slice("intent://open?".length));
+      return { head: head.startsWith("intent://open?"), path: q.get("path"), page: q.get("page"), pages: q.get("pages"), tail,
+               desktop: useFastPdf() };
+    });
     // ☁ '원본 열기 앱'에 링크 형식을 넣으면 → 원본 열기가 그 앱 링크로 (드라이브 파일 ID·쪽 번호 채워서)
     await p.evaluate(() => DRIVE.setPdfApp("https://pdfapp.test/open?drive={id}&page={page}&path={path}"));
     await ctx.route("https://pdfapp.test/**", r => r.fulfill({ status: 200, contentType: "text/html", body: "ok" }));

@@ -353,8 +353,12 @@ function openViewer(i) {
   // 원본 열기: NAS(또는 PC)에 복사된 원본 PDF를 해당 쪽으로. 없으면 Google Drive 링크
   const o = $("vorig"), base = STATIC_MODE ? "files/" : "/files/";
   const appTpl = DRIVE_MODE && typeof DRIVE !== "undefined" ? DRIVE.pdfApp : "";
-  o.target = "_blank";
-  if (p.orig && appTpl && /\.pdf$/i.test(p.orig)) {      // 설정한 PDF 앱으로 (☁ 설정의 '원본 열기 앱')
+  o.target = "_blank"; delete o.dataset.fast;
+  if (p.orig && /\.pdf$/i.test(p.orig) && useFastPdf()) {  // 빠른PDF 앱 (안드로이드): 없거나 못 열면 웹 PDF 보기로
+    delete o.dataset.app;
+    o.dataset.fast = "1"; o.hidden = false; o.target = "_self";
+    o.href = fastPdfLink(p, p.page_no, new URL(builtinPdfUrl(p, p.page_no), location.href).href);
+  } else if (p.orig && appTpl && /\.pdf$/i.test(p.orig)) {      // 설정한 PDF 앱으로 (☁ 설정의 '원본 열기 앱')
     const rel = p.orig.split("/").map(decodeURIComponent).join("/");
     if (/\{id\}/.test(appTpl)) DRIVE.fileId(rel);           // 누르기 전에 파일 ID를 미리 찾아 둠
     o.href = "#"; o.removeAttribute("target"); o.hidden = false;
@@ -378,16 +382,36 @@ function openViewer(i) {
   $("stage").scrollTop = 0;
   prefetch(i + 1); prefetch(i + 2); prefetch(i - 1); prefetchDoc(p, p.page_no);   // 다음 결과 2개·이전 1개도 미리
 }
-// 원본 열기 → 다른 PDF 앱: 링크 형식의 {id} {page} {path} {name} 을 채워 엶 (지금 보고 있는 쪽으로)
+// 빠른PDF 앱 (kr.family.bookfinder, v1.0.6~): 파일 이름·쪽(PDF 순서, 1부터)·전체 쪽수로 앱에 있는 책을 찾아 엶.
+// 크롬은 intent 링크 → 앱이 없거나 못 열면 browser_fallback_url(이 앱의 PDF 보기)로
+const isAndroid = () => /Android/i.test(navigator.userAgent)
+  || (/Linux/i.test(navigator.platform) && navigator.maxTouchPoints > 1);   // 태블릿 "데스크톱 사이트" 포함
+const useFastPdf = () => DRIVE_MODE && typeof DRIVE !== "undefined" && DRIVE.pdfMode === "fastpdf" && isAndroid();
+function builtinPdfUrl(p, page) {
+  return `pdf.html?${new URLSearchParams({ src: (STATIC_MODE ? "files/" : "/files/") + p.orig, page, name: p.file_name })}`;
+}
+function fastPdfLink(p, page, webUrl) {
+  const q = new URLSearchParams({ path: p.file_name, page, pages: p.page_count });   // URLSearchParams = 값 인코딩 (#, + 포함)
+  return `intent://open?${q}#Intent;scheme=fastpdf;package=kr.family.bookfinder;S.browser_fallback_url=${encodeURIComponent(webUrl)};end`;
+}
+// 원본 열기 → 다른 PDF 앱: 링크 형식의 {id} {page} {pages} {path} {name} {web} 을 채워 엶 (지금 보고 있는 쪽으로)
 $("vorig").addEventListener("click", async e => {
   const o = $("vorig"), rel = o.dataset.app;
+  if (o.dataset.fast && doc.p) {                         // 빠른PDF: 지금 보고 있는 쪽으로 (기다림 없이 바로 → 앱이 열림)
+    e.preventDefault();
+    location.href = fastPdfLink(doc.p, doc.page || doc.p.page_no, new URL(builtinPdfUrl(doc.p, doc.page || doc.p.page_no), location.href).href);
+    return;
+  }
   if (!rel || typeof DRIVE === "undefined" || !DRIVE.pdfApp) return;
   e.preventDefault();
   const p = doc.p, tpl = DRIVE.pdfApp;
   const id = /\{id\}/.test(tpl) ? await DRIVE.fileId(rel) : "";
   if (/\{id\}/.test(tpl) && !id) { $("vsub").textContent = "원본 파일을 드라이브에서 찾지 못했어요"; return; }
-  location.href = tpl.replace(/\{id\}/g, encodeURIComponent(id)).replace(/\{page\}/g, String(doc.page || (p && p.page_no) || 1))
-    .replace(/\{path\}/g, encodeURIComponent(rel)).replace(/\{name\}/g, encodeURIComponent((p && p.file_name) || ""));
+  const pg = doc.page || (p && p.page_no) || 1;
+  location.href = tpl.replace(/\{id\}/g, encodeURIComponent(id)).replace(/\{page\}/g, String(pg))
+    .replace(/\{pages\}/g, String((p && p.page_count) || "")).replace(/\{path\}/g, encodeURIComponent(rel))
+    .replace(/\{name\}/g, encodeURIComponent((p && p.file_name) || ""))
+    .replace(/\{web\}/g, encodeURIComponent(p ? new URL(builtinPdfUrl(p, pg), location.href).href : ""));
 });
 function closeViewer() { $("viewer").classList.remove("open"); state.cur = -1; }
 $("close").onclick = closeViewer;
